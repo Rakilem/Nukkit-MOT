@@ -1,13 +1,9 @@
 package cn.nukkit.block;
 
 import cn.nukkit.math.AxisAlignedBB;
-
-import java.util.random.RandomGenerator;
-import java.util.random.RandomGeneratorFactory;
+import cn.nukkit.math.Xoroshiro128PlusPlus;
 
 final class BlockShapeOffset {
-    private static final RandomGeneratorFactory<RandomGenerator> RANDOM =
-            RandomGeneratorFactory.of("Xoroshiro128PlusPlus");
 
     private BlockShapeOffset() {}
 
@@ -23,7 +19,7 @@ final class BlockShapeOffset {
         if (block.collisionView != null && block.collisionView.wrapsColumnXSeed()) x = (int) x;
         long column = x ^ block.getFloorZ() * 116129781L;
         int seed = (int) ((column * 42317861L + 11) * column >> 16);
-        RandomGenerator random = RANDOM.create(seed);
+        Xoroshiro128PlusPlus random = new Xoroshiro128PlusPlus(seed);
         double dx = ((random.nextLong() >>> 60) / 7.5 - 1) * radius;
         random.nextLong();
         double dz = ((random.nextLong() >>> 60) / 7.5 - 1) * radius;
