@@ -7,7 +7,7 @@ import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.entity.*;
 import cn.nukkit.entity.data.IntEntityData;
 import cn.nukkit.entity.projectile.EntityBlueWitherSkull;
-import cn.nukkit.entity.projectile.EntityWitherSkull;
+import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.event.entity.*;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.*;
@@ -23,7 +23,6 @@ import cn.nukkit.network.protocol.BossEventPacket;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.potion.Effect;
 import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,6 +39,8 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
     protected boolean wasExplosion;
     protected int invul;
 
+    private Vector3 attackSpot;
+    private int nextSpot;
     private float lastBossBarPercent = -1;
     private boolean bossBarHidden;
 
@@ -60,11 +61,6 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
     @Override
     public float getHeight() {
         return 3.5f;
-    }
-
-    @Override
-    public double getSpeed() {
-        return 1.3;
     }
 
     @Override
@@ -115,43 +111,36 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.invul <= 0 && this.attackDelay > 40 && this.distanceSquared(player) <= 4096) {
-            this.attackDelay = 0;
-
-            double f = 1;
-            double yaw = this.yaw + Utils.rand(-4.0, 4.0);
-            double pitch = this.pitch + Utils.rand(-4.0, 4.0);
-            Location pos = new Location(this.x - Math.sin(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * 0.5, this.y + this.getEyeHeight(),
-                    this.z + Math.cos(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * 0.5, yaw, pitch, this.level);
-
-            if (this.getLevel().getBlockIdAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) != Block.AIR) {
-                return;
-            }
-
-            Entity k;
-            ProjectileLaunchEvent launch;
-            EntityWitherSkull skull;
-            if (Utils.rand(0, 200) > 180 || Utils.rand(0, 200) < 20) {
-                f = 0.8;
-                k = Entity.createEntity("BlueWitherSkull", pos, this);
-                skull = (EntityBlueWitherSkull) k;
-                ((EntityBlueWitherSkull) skull).setExplode(true);
-            } else {
-                k = Entity.createEntity("WitherSkull", pos, this);
-                skull = (EntityWitherSkull) k;
-            }
-            skull.setMotion(new Vector3(-Math.sin(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * f * f, -Math.sin(FastMath.toRadians(pitch)) * f * f,
-                    Math.cos(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * f * f));
-            launch = new ProjectileLaunchEvent(skull);
-
-            this.server.getPluginManager().callEvent(launch);
-            if (launch.isCancelled()) {
-                skull.close();
-            } else {
-                skull.spawnToAll();
-                this.level.addSoundToViewers(this, Sound.MOB_WITHER_SHOOT);
-            }
+        if (this.invul > 0 || this.attackDelay <= 40 || this.distanceSquared(player) > 4096) {
+            return;
         }
+        this.attackDelay = 0;
+        boolean blue = Utils.rand(1, 100) <= 20;
+        EntityProjectile skull = this.aimProjectile(blue ? "BlueWitherSkull" : "WitherSkull", player, blue ? 0.64 : 1, 0.05);
+        if (skull instanceof EntityBlueWitherSkull blueSkull) {
+            blueSkull.setExplode(true);
+        }
+        if (skull != null && this.launch(skull)) {
+            this.level.addSoundToViewers(this, Sound.MOB_WITHER_SHOOT);
+        }
+    }
+
+    /** 生成后充能时停在原地，之后在目标周围上空变换位置。 Stays in place while it charges, then keeps changing its place above the target. */
+    @Override
+    protected Vector3 getFlightGoal() {
+        if (this.invul > 0) {
+            return null;
+        }
+        if (this.followTarget == null || !this.isInSight()) {
+            return super.getFlightGoal();
+        }
+        if (this.attackSpot == null || this.age >= this.nextSpot) {
+            double angle = Utils.rand(-Math.PI, Math.PI), distance = Utils.rand(6.0, 14.0);
+            this.attackSpot = new Vector3(this.followTarget.x + Math.cos(angle) * distance,
+                    this.followTarget.y + Utils.rand(3.0, 7.0), this.followTarget.z + Math.sin(angle) * distance);
+            this.nextSpot = this.age + Utils.rand(60, 120);
+        }
+        return this.attackSpot;
     }
 
     @Override
@@ -192,11 +181,6 @@ public class EntityWither extends EntityFlyingMob implements EntityBoss, EntityS
         }
 
         return super.entityBaseTick(tickDiff);
-    }
-
-    @Override
-    public int nearbyDistanceMultiplier() {
-        return 30;
     }
 
     @Override

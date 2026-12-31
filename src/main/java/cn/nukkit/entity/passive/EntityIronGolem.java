@@ -5,8 +5,8 @@ import cn.nukkit.Server;
 import cn.nukkit.entity.Attribute;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.entity.mob.EntityWalkingMob;
-import cn.nukkit.entity.mob.EntityWolf;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.item.Item;
@@ -19,7 +19,6 @@ import cn.nukkit.network.protocol.UpdateAttributesPacket;
 import cn.nukkit.utils.Utils;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class EntityIronGolem extends EntityWalkingMob {
@@ -47,11 +46,6 @@ public class EntityIronGolem extends EntityWalkingMob {
     }
 
     @Override
-    public double getSpeed() {
-        return 0.7;
-    }
-
-    @Override
     public void initEntity() {
         this.setMaxHealth(100);
 
@@ -64,27 +58,19 @@ public class EntityIronGolem extends EntityWalkingMob {
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 40 && this.distanceSquared(player) < 4) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
+        if (this.attackDelay > 40 && this.canReach(player)) {
+            if (this.hit(player) && player instanceof EntityLiving living) {
+                // 把目标抛向空中。 Throws the target up.
+                living.setMotion(new Vector3(living.motionX, living.motionY
+                        + 0.4 * (1 - living.getKnockBackResistance()), living.motionZ));
             }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
             this.playAttack();
         }
     }
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        return (!(creature instanceof Player) || creature.getId() == this.isAngryTo) && !(creature instanceof EntityWolf) && creature.isAlive() && distance <= 100;
+        return (!(creature instanceof Player) || creature.getId() == this.isAngryTo) && super.targetOption(creature, distance);
     }
 
     @Override
@@ -130,7 +116,8 @@ public class EntityIronGolem extends EntityWalkingMob {
 
     @Override
     public boolean canTarget(Entity entity) {
-        return entity.canBeFollowed() && entity.getId() == this.isAngryTo;
+        return entity.getId() == this.isAngryTo ? entity.canBeFollowed()
+                : !(entity instanceof Player) && super.canTarget(entity);
     }
 
     @Override

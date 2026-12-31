@@ -5,7 +5,6 @@ import cn.nukkit.block.Block;
 import cn.nukkit.block.BlockID;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.player.PlayerTeleportEvent;
 import cn.nukkit.item.Item;
@@ -18,13 +17,14 @@ import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.utils.Utils;
-
-import java.util.HashMap;
 
 public class EntityEnderman extends EntityWalkingMob {
 
     public static final int NETWORK_ID = 38;
+
+    private static final double STARE_TOLERANCE = 0.025;
 
     private int angry = 0;
 
@@ -51,7 +51,7 @@ public class EntityEnderman extends EntityWalkingMob {
 
     @Override
     public double getSpeed() {
-        return this.isAngry() ? 1.6 : 1.21;
+        return this.isAngry() ? super.getSpeed() * 2.25 : super.getSpeed();
     }
 
     @Override
@@ -65,21 +65,8 @@ public class EntityEnderman extends EntityWalkingMob {
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 23 && this.distanceSquared(player) < 1) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        if (this.attackDelay > 23 && this.canReach(player)) {
+            this.hit(player);
         }
     }
 
@@ -156,9 +143,15 @@ public class EntityEnderman extends EntityWalkingMob {
             this.attack(new EntityDamageEvent(this, EntityDamageEvent.DamageCause.DROWNING, 1));
             this.setAngry(0);
             this.teleport();
+        } else if (this.followTarget != null) {
+            double distance = this.distanceSquared(this.followTarget);
+            if (distance > (this.isInSight() ? 256 : 16) && Utils.rand(1, 40) == 1) {
+                this.teleportTo(this.followTarget);
+            }
         } else if (Utils.rand(0, 500) == 20) {
-            this.setAngry(0);
             this.teleport();
+        } else if (!this.isAngry() && this.age % 5 == 0 && this.server.getMobAiEnabled()) {
+            this.noticeStare();
         }
 
         return super.entityBaseTick(tickDiff);
@@ -176,11 +169,15 @@ public class EntityEnderman extends EntityWalkingMob {
     public void teleport() {
         Location to = this.getSafeTpLocation();
         if (to != null) {
+            this.teleportWithSound(to);
+        }
+    }
+
+    private void teleportWithSound(Location to) {
+        this.level.addSound(this, Sound.MOB_ENDERMEN_PORTAL);
+        if (this.teleport(to, PlayerTeleportEvent.TeleportCause.UNKNOWN)) {
             this.level.addSound(this, Sound.MOB_ENDERMEN_PORTAL);
-            if (this.teleport(to, PlayerTeleportEvent.TeleportCause.UNKNOWN)) {
-                this.level.addSound(this, Sound.MOB_ENDERMEN_PORTAL);
-                this.teleported = true;
-            }
+            this.teleported = true;
         }
     }
 
@@ -246,18 +243,36 @@ public class EntityEnderman extends EntityWalkingMob {
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        if (!isAngry()) {
-            return false;
-        }
-        if (creature instanceof Player player) {
-            return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && distance <= 1024;
-        }
-        return creature.isAlive() && !creature.closed && distance <= 1024;
+        return (this.isAngry() || creature instanceof EntityEndermite) && super.targetOption(creature, distance);
     }
 
     public void stareToAngry() {
         if (!isAngry()) {
             setAngry(2400);
+        }
+    }
+
+    /** 被玩家盯着看会激怒它，戴着南瓜头则不会。 A stare makes it angry, unless the player wears a pumpkin. */
+    private void noticeStare() {
+        for (Player player : playersOf(this.level)) {
+            if (super.targetOption(player, this.distanceSquared(player)) && player.getInventory() != null
+                    && player.getInventory().getHelmetFast().getBlockId() != BlockID.CARVED_PUMPKIN
+                    && this.isWatchedBy(player, STARE_TOLERANCE)) {
+                this.stareToAngry();
+                this.setTarget(player);
+                this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_STARE);
+                return;
+            }
+        }
+    }
+
+    /** 目标太远或够不着时瞬移到它身边。 Teleports next to a target that is far away or out of reach. */
+    private void teleportTo(Entity target) {
+        double angle = Utils.rand(-Math.PI, Math.PI);
+        Location to = findSafeTpLocation(this.level, new Vector3(target.x + Math.cos(angle) * 3, target.y + 4,
+                target.z + Math.sin(angle) * 3));
+        if (to != null && Math.abs(to.y - target.y) <= 4) {
+            this.teleportWithSound(to);
         }
     }
 }

@@ -1,7 +1,6 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityArthropod;
 import cn.nukkit.entity.EntityCreature;
@@ -10,14 +9,11 @@ import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.math.NukkitMath;
-import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.potion.Effect;
 import cn.nukkit.utils.Utils;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class EntitySpider extends EntityWalkingMob implements EntityArthropod {
@@ -46,11 +42,6 @@ public class EntitySpider extends EntityWalkingMob implements EntityArthropod {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.13;
-    }
-
-    @Override
     public void initEntity() {
         this.setMaxHealth(16);
 
@@ -63,47 +54,11 @@ public class EntitySpider extends EntityWalkingMob implements EntityArthropod {
     }
 
     @Override
-    protected boolean checkJump(double dx, double dz) {
-        if (this.motionY == this.getGravity() * 2) {
-            return this.canSwimIn(level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) this.y, NukkitMath.floorDouble(this.z)));
-        } else {
-            if (this.canSwimIn(level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) (this.y + 0.8), NukkitMath.floorDouble(this.z)))) {
-                this.motionY = this.getGravity() * 2;
-                return true;
-            }
-        }
-
-        try {
-            Block block = this.getLevel().getBlock(new Vector3(NukkitMath.floorDouble(this.x + dx), (int) this.y, NukkitMath.floorDouble(this.z + dz)));
-            Block directionBlock = block.getSide(this.getDirection());
-            if (!directionBlock.canPassThrough()) {
-                this.motionY = this.getGravity() * 3;
-                return true;
-            }
-        } catch (Exception ignore) {}
-
-        return false;
-    }
-
-    @Override
     public void attackEntity(Entity player) {
-        if (!this.isFriendly() || !(player instanceof Player)) {
-            if (this.isAngry()) {
-                if (this.attackDelay > 23 && this.distanceSquared(player) < 1.3) {
-                    this.attackDelay = 0;
-                    HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-                    damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-                    if (player instanceof Player) {
-                        float points = 0;
-                        for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                            points += this.getArmorPoints(i.getId());
-                        }
-                        damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                                (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-                    }
-                    player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
-                }
+        if (this.isAngry()) {
+            this.leapNow(player);
+            if (this.attackDelay > 23 && this.canReach(player)) {
+                this.hit(player);
             }
         }
     }

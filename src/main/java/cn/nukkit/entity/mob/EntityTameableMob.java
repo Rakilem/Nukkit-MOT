@@ -1,6 +1,8 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.EntityTameable;
 import cn.nukkit.entity.data.LongEntityData;
 import cn.nukkit.level.format.FullChunk;
@@ -8,6 +10,8 @@ import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 
 public abstract class EntityTameableMob extends EntityWalkingMob implements EntityTameable {
+
+    private static final double PET_RANGE = 16;
 
     private Player owner = null;
 
@@ -110,6 +114,38 @@ public abstract class EntityTameableMob extends EntityWalkingMob implements Enti
         }
 
         return super.updateMove(tickDiff);
+    }
+
+    /**
+     * 主人受伤或出手打人时，附近的宠物会来帮忙。
+     * <p>
+     * Pets nearby help when their owner is hurt or attacks something.
+     */
+    public static void rallyPets(Entity victim, Entity attacker) {
+        if (victim.level != attacker.level) {
+            return;
+        }
+        if (victim instanceof Player owner) {
+            helpOwner(owner, attacker);
+        }
+        if (attacker instanceof Player owner) {
+            helpOwner(owner, victim);
+        }
+    }
+
+    private static void helpOwner(Player owner, Entity enemy) {
+        if (enemy == owner || !(enemy instanceof EntityCreature creature) || owner.level == null || owner.boundingBox == null) {
+            return;
+        }
+        for (Entity entity : owner.level.getNearbyEntities(owner.boundingBox.grow(PET_RANGE, PET_RANGE, PET_RANGE), owner, false)) {
+            if (entity instanceof EntityTameableMob pet && pet != enemy && !pet.isSitting() && pet.getOwner() == owner) {
+                pet.defendOwner(creature);
+            }
+        }
+    }
+
+    /** 攻击主人的敌人。 Turns against an enemy of the owner. */
+    protected void defendOwner(EntityCreature enemy) {
     }
 
     /**

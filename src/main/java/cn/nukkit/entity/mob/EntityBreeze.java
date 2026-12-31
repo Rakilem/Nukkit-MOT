@@ -1,17 +1,18 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
+import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
-import cn.nukkit.entity.projectile.EntityBreezeWindCharge;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
+import cn.nukkit.entity.passive.EntityIronGolem;
+import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.Location;
+import cn.nukkit.level.LineOfSight;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +20,11 @@ import java.util.List;
 public class EntityBreeze extends EntityFlyingMob {
 
     public static final int NETWORK_ID = 140;
+
+    /** 每刻行走的距离。 Blocks per tick while walking. */
+    private static final double WALK_STEP = 0.0882;
+
+    private int jumpAt;
 
     public EntityBreeze(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -48,60 +54,96 @@ public class EntityBreeze extends EntityFlyingMob {
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        if (creature instanceof Player player) {
-            return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && distance <= 1024;
-        }
-        return false;
+        return (creature instanceof Player || creature instanceof EntityIronGolem) && super.targetOption(creature, distance);
     }
 
     @Override
     public void attackEntity(Entity target) {
-        if (this.attackDelay > 30 && Utils.rand(1, 20) < 4) {
+        if (this.attackDelay > 40 && this.distanceSquared(target) <= 256) {
             this.attackDelay = 0;
-
-            double dx = target.x - this.x;
-            double dz = target.z - this.z;
-            double dy = (target.y + target.getHeight() * 0.5) - (this.y + this.getEyeHeight());
-
-            double distanceXZ = Math.sqrt(dx * dx + dz * dz);
-            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-            double yaw = Math.toDegrees(Math.atan2(dz, dx)) - 90;
-            if (yaw < 0) yaw += 360;
-
-            double pitch = -Math.toDegrees(Math.atan2(dy, distanceXZ));
-            pitch = Math.max(-30, Math.min(30, pitch));
-
-            double yawR = FastMath.toRadians(yaw);
-            double pitchR = FastMath.toRadians(pitch);
-
-            Location pos = new Location(
-                    this.x - Math.sin(yawR) * Math.cos(pitchR) * 0.5,
-                    this.y + this.getEyeHeight(),
-                    this.z + Math.cos(yawR) * Math.cos(pitchR) * 0.5,
-                    yaw, pitch, this.level
-            );
-
-            EntityBreezeWindCharge windCharge = (EntityBreezeWindCharge) Entity.createEntity("BreezeWindCharge", pos, this);
-            if (windCharge == null) {
-                return;
-            }
-
-            double f = 1.2;
-            windCharge.setMotion(new Vector3(
-                    -Math.sin(yawR) * Math.cos(pitchR) * f,
-                    -Math.sin(pitchR) * f,
-                    Math.cos(yawR) * Math.cos(pitchR) * f
-            ));
-
-            ProjectileLaunchEvent launch = new ProjectileLaunchEvent(windCharge);
-            this.server.getPluginManager().callEvent(launch);
-            if (launch.isCancelled()) {
-                windCharge.close();
-            } else {
-                windCharge.spawnToAll();
+            EntityProjectile windCharge = this.aimProjectile("BreezeWindCharge", target, 1.2, 0.03);
+            if (windCharge != null) {
+                this.launch(windCharge);
             }
         }
+    }
+
+    @Override
+    public Vector3 updateMove(int tickDiff) {
+        if (this.isKnockback()) {
+            this.motionY -= this.getGravity();
+        }
+        return super.updateMove(tickDiff);
+    }
+
+    /** 目标周围可以落脚的位置，没有时为目标本身。 A place to land around the target, or the target itself. */
+    private Vector3 chooseLanding() {
+        Vector3 above = new Vector3(this.x, this.y + this.getHeight() + 1, this.z);
+        for (int i = 0; i < 10; i++) {
+            double angle = Utils.rand(-Math.PI, Math.PI), distance = Utils.rand(4.0, 8.0);
+            double x = this.followTarget.x + Math.cos(angle) * distance, z = this.followTarget.z + Math.sin(angle) * distance;
+            FullChunk chunk = this.level.getChunkIfLoaded(NukkitMath.floorDouble(x) >> 4, NukkitMath.floorDouble(z) >> 4);
+            for (int y = this.followTarget.getFloorY() + 2; chunk != null && y > this.followTarget.getFloorY() - 4; y--) {
+                if (this.isSolid(chunk, x, y, z) || !this.isSolid(chunk, x, y - 1, z)) {
+                    continue;
+                }
+                if (!this.isSolid(chunk, x, y + 1, z)
+                        && LineOfSight.isClear(this.level, above, new Vector3(x, y + this.getHeight() + 1, z))) {
+                    return new Vector3(x, y, z);
+                }
+                break;
+            }
+        }
+        return this.followTarget;
+    }
+
+    private boolean isSolid(FullChunk chunk, double x, int y, double z) {
+        return this.level.isYInRange(y)
+                && Block.isBlockSolidById(chunk.getBlockId(NukkitMath.floorDouble(x) & 15, y, NukkitMath.floorDouble(z) & 15));
+    }
+
+    /** 在地面上行走，战斗时绕着目标大跳。 Walks on the ground and makes high jumps around its target in combat. */
+    @Override
+    protected void fly(Vector3 goal) {
+        if (!this.onGround) {
+            this.motionY -= this.getGravity();
+            return;
+        }
+        if (this.followTarget == null) {
+            this.walk(goal);
+            return;
+        }
+        this.motionX = 0;
+        this.motionY = -this.getGravity();
+        this.motionZ = 0;
+        if (this.jumpAt == 0) {
+            this.jumpAt = this.age + Utils.rand(20, 40);
+        } else if (this.age >= this.jumpAt || this.age < this.jumpAt - 40) {
+            this.jumpAt = 0;
+            this.jumpTo(this.chooseLanding());
+        }
+    }
+
+    private void walk(Vector3 goal) {
+        double dx = goal == null ? 0 : goal.x - this.x, dz = goal == null ? 0 : goal.z - this.z;
+        double distance = Math.sqrt(dx * dx + dz * dz);
+        double speed = distance < 0.5 ? 0 : Math.min(this.getSpeed() * WALK_STEP, distance) / distance;
+        this.motionX = dx * speed;
+        this.motionY = this.isCollidedHorizontally ? this.getGravity() * 5 : -this.getGravity();
+        this.motionZ = dz * speed;
+        if (speed > 0) {
+            this.turnTowards(Math.toDegrees(-Math.atan2(dx, dz)));
+        }
+    }
+
+    /** 按抛物线跳到指定位置。 Jumps to a place in a parabola. */
+    private void jumpTo(Vector3 place) {
+        double dx = place.x - this.x, dz = place.z - this.z;
+        double ticks = Math.max(16, Math.min(28, 12 + Math.sqrt(dx * dx + dz * dz)));
+        this.motionX = dx / ticks;
+        this.motionY = (place.y - this.y) / ticks + this.getGravity() * (ticks - 1) / 2;
+        this.motionZ = dz / ticks;
+        this.onGround = false;
     }
 
     @Override
@@ -118,8 +160,4 @@ public class EntityBreeze extends EntityFlyingMob {
         return 10;
     }
 
-    @Override
-    public int nearbyDistanceMultiplier() {
-        return 1000; // don't follow
-    }
 }

@@ -1,8 +1,11 @@
 package cn.nukkit.entity.mob;
 
+import cn.nukkit.Player;
+import cn.nukkit.block.BlockID;
 import cn.nukkit.blockentity.BlockEntity;
 import cn.nukkit.blockentity.BlockEntityCreakingHeart;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
 import cn.nukkit.level.format.FullChunk;
@@ -17,6 +20,13 @@ public class EntityCreaking extends EntityWalkingMob {
     private static final String TAG_HEART_Y = "CreakingHeartY";
     private static final String TAG_HEART_Z = "CreakingHeartZ";
 
+    private static final int WAKE_RANGE = 12;
+    private static final int SIGHT_RANGE = 24;
+
+    /** 被看到之后才会追杀玩家。 Hunts players only after somebody looked at it. */
+    private boolean awake;
+    private boolean frozen;
+
     private BlockEntityCreakingHeart creakingHeart;
     private int heartX, heartY, heartZ;
 
@@ -28,6 +38,7 @@ public class EntityCreaking extends EntityWalkingMob {
     public void initEntity() {
         this.setMaxHealth(1);
         super.initEntity();
+        this.setDamage(new int[] { 0, 2, 3, 4 });
 
         if (this.namedTag.contains(TAG_HEART_X)) {
             this.heartX = this.namedTag.getInt(TAG_HEART_X);
@@ -72,6 +83,66 @@ public class EntityCreaking extends EntityWalkingMob {
     }
 
     @Override
+    public boolean targetOption(EntityCreature creature, double distance) {
+        return this.awake && creature instanceof Player && super.targetOption(creature, distance);
+    }
+
+    @Override
+    public void attackEntity(Entity player) {
+        if (this.attackDelay > 40 && !this.frozen && this.canReach(player)) {
+            this.hit(player);
+            this.playAttack();
+        }
+    }
+
+    @Override
+    protected void checkTarget() {
+        this.frozen = this.isStaredAt();
+        if (this.frozen) {
+            this.stayTime = 2;
+        } else {
+            super.checkTarget();
+        }
+    }
+
+    /**
+     * 玩家在近处看它一眼就会唤醒它，之后只要有人盯着就一动不动。
+     * <p>
+     * A look from nearby wakes it up. From then on it does not move while somebody stares at it.
+     */
+    private boolean isStaredAt() {
+        boolean alone = true;
+        for (Player player : playersOf(this.level)) {
+            double distance = this.distanceSquared(player);
+            if (distance > SIGHT_RANGE * SIGHT_RANGE || !this.canBeStaredAtBy(player)) {
+                continue;
+            }
+            alone = false;
+            if (this.awake || distance < WAKE_RANGE * WAKE_RANGE) {
+                // 视野 120 度内都算看着它。 Anywhere within a field of view of 120 degrees.
+                if (this.isWatchedBy(player, 0.5 * Math.max(1, Math.sqrt(distance)))) {
+                    this.awake = true;
+                    return true;
+                }
+            }
+        }
+        this.awake &= !alone;
+        return false;
+    }
+
+    private boolean canBeStaredAtBy(Player player) {
+        return player.isAlive() && !player.closed && this.fears(player)
+                && player.getInventory().getHelmetFast().getBlockId() != BlockID.CARVED_PUMPKIN;
+    }
+
+    @Override
+    protected void updateGaze(boolean moving) {
+        if (!this.frozen) {
+            super.updateGaze(moving);
+        }
+    }
+
+    @Override
     public boolean onUpdate(int currentTick) {
         // Orphan check every 40 ticks for Heart-linked Creakings
         if (currentTick % 40 == 0 && this.hasHeartPosition()) {
@@ -99,11 +170,6 @@ public class EntityCreaking extends EntityWalkingMob {
     @Override
     public boolean canDespawn() {
         return !this.hasHeartPosition() && !this.hasCustomName();
-    }
-
-    @Override
-    public void attackEntity(Entity player) {
-
     }
 
     public void setCreakingHeart(BlockEntityCreakingHeart heart) {

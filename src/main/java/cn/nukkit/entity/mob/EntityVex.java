@@ -2,19 +2,19 @@ package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
-import cn.nukkit.event.entity.EntityDamageEvent;
-import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemSwordIron;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.MobEquipmentPacket;
-
-import java.util.HashMap;
+import cn.nukkit.utils.Utils;
 
 public class EntityVex extends EntityFlyingMob {
 
     public static final int NETWORK_ID = 105;
+
+    private Vector3 retreat;
+    private int retreatUntil;
 
     public EntityVex(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -51,22 +51,17 @@ public class EntityVex extends EntityFlyingMob {
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 23 && this.distanceSquared(player) < 1.44) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        if (this.attackDelay > 23 && this.canReach(player)) {
+            this.hit(player);
+            // 攻击后先飞开再冲过来。 Backs off before the next charge.
+            this.retreat = new Vector3(this.x + Utils.rand(-4.0, 4.0), this.y + Utils.rand(2.0, 4.0), this.z + Utils.rand(-4.0, 4.0));
+            this.retreatUntil = this.age + 20;
         }
+    }
+
+    @Override
+    protected Vector3 getFlightGoal() {
+        return this.followTarget != null && this.age < this.retreatUntil ? this.retreat : super.getFlightGoal();
     }
 
     @Override

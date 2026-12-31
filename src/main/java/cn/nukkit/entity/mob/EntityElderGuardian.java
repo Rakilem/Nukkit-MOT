@@ -2,8 +2,6 @@ package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
 import cn.nukkit.block.BlockSponge;
-import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemNamespaceId;
@@ -16,7 +14,7 @@ import cn.nukkit.utils.Utils;
 import java.util.ArrayList;
 import java.util.List;
 
-public class EntityElderGuardian extends EntitySwimmingMob {
+public class EntityElderGuardian extends EntityGuardianBase {
 
     public static final int NETWORK_ID = 50;
 
@@ -47,15 +45,6 @@ public class EntityElderGuardian extends EntitySwimmingMob {
 
         this.setDataFlag(DATA_FLAGS, DATA_FLAG_ELDER, true);
         this.setDamage(new int[] { 0, 5, 8, 12 });
-    }
-
-    @Override
-    public boolean targetOption(EntityCreature creature, double distance) {
-        return false;
-    }
-
-    @Override
-    public void attackEntity(Entity player) {
     }
 
     @Override
@@ -96,7 +85,7 @@ public class EntityElderGuardian extends EntitySwimmingMob {
 
     @Override
     public boolean entityBaseTick(int tickDiff) {
-        boolean result = super.entityBaseTick(tickDiff);
+        boolean hasUpdate = super.entityBaseTick(tickDiff);
         if (!this.closed && this.ticksLived % 1200 == 0 && this.isAlive()) {
             for (Player p : this.level.getPlayers().values()) {
                 if (p.getGamemode() % 2 == 0 && p.distanceSquared(this) < 2500 && !p.hasEffect(Effect.MINING_FATIGUE)) {
@@ -110,6 +99,17 @@ public class EntityElderGuardian extends EntitySwimmingMob {
                 }
             }
         }
-        return result;
+        return hasUpdate;
+    }
+
+    /** 与目标保持距离，用光束攻击。 Keeps its distance and attacks with the beam. */
+    @Override
+    public int nearbyDistanceMultiplier() {
+        return 8;
+    }
+
+    @Override
+    protected int getBeamChargeTicks() {
+        return 60;
     }
 }

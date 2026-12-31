@@ -6,9 +6,6 @@ import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.data.ByteEntityData;
-import cn.nukkit.entity.passive.EntityFox;
-import cn.nukkit.entity.passive.EntityRabbit;
-import cn.nukkit.entity.passive.EntitySheep;
 import cn.nukkit.entity.passive.EntityTurtle;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
@@ -17,6 +14,7 @@ import cn.nukkit.inventory.Inventory;
 import cn.nukkit.inventory.InventoryHolder;
 import cn.nukkit.item.*;
 import cn.nukkit.item.enchantment.Enchantment;
+import cn.nukkit.level.Location;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.ItemBreakParticle;
@@ -30,7 +28,6 @@ import cn.nukkit.utils.DyeColor;
 import cn.nukkit.utils.Utils;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class EntityWolf extends EntityTameableMob implements InventoryHolder {
@@ -43,7 +40,12 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
     private static final int WOLF_ARMOR_REPAIR_DURABILITY = 8;
     private static final int[] WOLF_ARMOR_CRACK_THRESHOLDS = {60, 44, 20};
 
-    private final Vector3 tempVector = new Vector3();
+    private static final double START_FOLLOWING_SQUARED = 6 * 6;
+    private static final double STOP_FOLLOWING_SQUARED = 2 * 2;
+    private static final double TELEPORT_SQUARED = 12 * 12;
+    /** 战斗时可以离主人更远。 May get further away from its owner in a fight. */
+    private static final double FIGHT_SQUARED = 24 * 24;
+
     private DyeColor collarColor = DyeColor.RED;
     private boolean angry;
     private int angryDuration;
@@ -67,11 +69,6 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
     @Override
     public float getHeight() {
         return 0.8f;
-    }
-
-    @Override
-    public double getSpeed() {
-        return 1.2;
     }
 
     @Override
@@ -132,49 +129,63 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
             return true;
         }
 
-        if (creature instanceof Player && !this.isInLove()) {
-            if (distance <= 64 && this.isBeggingItem(((Player) creature).getInventory().getItemInHandFast())) {
+        if (this.isInLove()) {
+            return creature instanceof BaseEntity && ((BaseEntity) creature).isInLove() && creature.getNetworkId() == this.getNetworkId() && distance <= 100;
+        }
+
+        if (creature instanceof Player player) {
+            if (distance <= 64 && this.isBeggingItem(player.getInventory().getItemInHandFast())) {
                 // TODO: Begging
                 if (distance <= 9) {
                     stayTime = 40;
                 }
                 return true;
             }
-
-            if (this.isOwner(creature)) {
-                if (distance <= 4) {
-                    return false;
-                }
-
-                if (distance <= 100) {
-                    return true;
-                }
-            }
+            // 主人走远了才跟上去，走到身边就停下。 Follows once the owner got away, and stops next to the owner.
+            return this.isOwner(player) && distance <= 256
+                    && distance > (player == this.followTarget ? STOP_FOLLOWING_SQUARED : START_FOLLOWING_SQUARED);
         }
 
-        if (!this.hasOwner() && distance <= 256 && (
-            creature instanceof EntitySkeleton && !creature.isInsideOfWater() ||
-                creature instanceof EntitySheep ||
-                creature instanceof EntityRabbit ||
-                creature instanceof EntityFox ||
-                creature instanceof EntityTurtle && ((EntityTurtle) creature).isBaby() && !creature.isInsideOfWater()
-        )) {
-            this.isAngryTo = creature.getId();
+        if (creature instanceof EntityTurtle turtle && !turtle.isBaby()) {
+            return false;
+        }
+        return creature instanceof EntitySkeleton || creature instanceof EntityStray
+                || !this.hasOwner() && !this.isBaby() && this.canTarget(creature);
+    }
+
+    @Override
+    protected void onTargetChanged(Entity target) {
+        if (target instanceof EntityCreature && !(target instanceof Player) && !this.isInLove()) {
+            this.isAngryTo = target.getId();
             this.setAngry(true);
-            return true;
         }
+    }
 
-        if (this.hasOwner() && distance <= 256 && creature instanceof EntitySkeleton) {
-            this.isAngryTo = creature.getId();
-            this.setAngry(true);
-            return true;
+    @Override
+    protected boolean remembers(Entity enemy) {
+        return this.isOwner(enemy) || super.remembers(enemy);
+    }
+
+    @Override
+    protected boolean canRetaliate(EntityCreature attacker) {
+        return !this.isOwner(attacker) && super.canRetaliate(attacker);
+    }
+
+    @Override
+    protected boolean fears(Entity entity) {
+        return !this.hasOwner() && super.fears(entity);
+    }
+
+    @Override
+    protected void defendOwner(EntityCreature enemy) {
+        if (enemy instanceof EntityCreeper || enemy instanceof EntityGhast
+                || enemy instanceof EntityTameableMob pet && pet.getOwner() == this.getOwner()
+                || enemy instanceof Player player && (!this.server.pvpEnabled || !this.canRetaliate(player))) {
+            return;
         }
-
-        if (this.isInLove()) {
-            return creature instanceof BaseEntity && ((BaseEntity) creature).isInLove() && creature.isAlive() && !creature.closed && creature.getNetworkId() == this.getNetworkId() && distance <= 100;
-        }
-
-        return false;
+        this.isAngryTo = enemy.getId();
+        this.setAngry(true);
+        this.setTarget(enemy);
     }
 
     public boolean isAngry() {
@@ -411,6 +422,17 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
             }
             this.isAngryTo = damageByEntityEvent.getDamager().getId();
             this.setAngry(true);
+            if (!this.hasOwner() && this.followTarget != null) {
+                // 野狼成群反击。 A wild pack strikes back together.
+                Entity attacker = this.followTarget;
+                this.forEachNearby(EntityWolf.class, 20, wolf -> {
+                    if (!wolf.hasOwner()) {
+                        wolf.isAngryTo = attacker.getId();
+                        wolf.setAngry(true);
+                        wolf.setTarget(attacker);
+                    }
+                });
+            }
         }
     }
 
@@ -421,24 +443,9 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
                 !this.isAngry() && this.isBeggingItem(((Player) entity).getInventory().getItemInHandFast())
         )) return;
 
-        if (this.attackDelay > 23 && this.distanceSquared(entity) < 1.5) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (entity instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) entity).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                    (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-
-            this.setMotion(tempVector.setComponents(0, this.getGravity() * 5, 0)); // TODO: Jump before attack
-
-            entity.attack(new EntityDamageByEntityEvent(this, entity, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        this.leapNow(entity);
+        if (this.attackDelay > 23 && this.canReach(entity)) {
+            this.hit(entity);
         }
     }
 
@@ -474,15 +481,28 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
 
     @Override
     protected void checkTarget() {
-        if (!this.isSitting() && this.hasOwner() && this.distanceSquared(this.getOwner()) > 144) {
+        boolean fighting = this.followTarget != null && this.followTarget.getId() == this.isAngryTo;
+        if (!this.isSitting() && this.hasOwner() && !this.isLeashed()
+                && this.distanceSquared(this.getOwner()) > (fighting ? FIGHT_SQUARED : TELEPORT_SQUARED)) {
             this.setAngry(false);
-            // TODO: Safe teleport (on ground)
-            this.teleport(this.getOwner(), null);
-            this.move(0, 0.0001, 0); // To fix floating problem
+            this.setTarget(null);
+            this.teleportToOwner(this.getOwner());
             return;
         }
 
         super.checkTarget();
+    }
+
+    /** 传送到主人身边的安全位置。 Teleports to a safe spot next to the owner. */
+    private void teleportToOwner(Player owner) {
+        for (int i = 0; i < 10; i++) {
+            Location spot = EntityEnderman.findSafeTpLocation(owner.getLevel(),
+                    owner.add(Utils.rand(-3, 3), 2, Utils.rand(-3, 3)));
+            if (spot != null && Math.abs(spot.y - owner.y) <= 2) {
+                this.teleport(spot, null);
+                return;
+            }
+        }
     }
 
     @Override
@@ -579,7 +599,7 @@ public class EntityWolf extends EntityTameableMob implements InventoryHolder {
 
     @Override
     public boolean canTarget(Entity entity) {
-        return entity.canBeFollowed();
+        return (this.isInLove() || entity.getId() == this.isAngryTo || super.canTarget(entity)) && entity.canBeFollowed();
     }
 
     @Override

@@ -15,7 +15,7 @@ import cn.nukkit.entity.item.EntityItem;
 import cn.nukkit.entity.item.EntityMinecartEmpty;
 import cn.nukkit.entity.item.EntityVehicle;
 import cn.nukkit.entity.mob.EntityCreeper;
-import cn.nukkit.entity.mob.EntityWolf;
+import cn.nukkit.entity.mob.EntityTameableMob;
 import cn.nukkit.event.Event;
 import cn.nukkit.event.entity.*;
 import cn.nukkit.event.entity.EntityDamageEvent.DamageCause;
@@ -1931,28 +1931,7 @@ public abstract class Entity extends Location implements Metadatable {
                 }
             }
 
-            // Wolf targets
-            if (source.getEntity() instanceof Player) {
-                for (Entity entity : source.getEntity().getLevel().getNearbyEntities(source.getEntity().getBoundingBox().grow(17, 17, 17), source.getEntity())) {
-                    if (entity instanceof EntityWolf wolf) {
-                        if (wolf.hasOwner()) {
-                            wolf.isAngryTo = damageByEntityEvent.getDamager().getId();
-                            wolf.setAngry(true);
-                        }
-                    }
-                }
-            } else if (damageByEntityEvent.getDamager() instanceof Player) {
-                for (Entity entity : damageByEntityEvent.getDamager().getLevel().getNearbyEntities(damageByEntityEvent.getDamager().getBoundingBox().grow(17, 17, 17), damageByEntityEvent.getDamager())) {
-                    if (entity.getId() != source.getEntity().getId()) {
-                        if (entity instanceof EntityWolf wolf) {
-                            if (wolf.hasOwner() && wolf.isOwner(damageByEntityEvent.getDamager())) {
-                                wolf.isAngryTo = source.getEntity().getId();
-                                wolf.setAngry(true);
-                            }
-                        }
-                    }
-                }
-            }
+            EntityTameableMob.rallyPets(this, damageByEntityEvent.getDamager());
         }
 
         if (this.absorption > 0) { // Damage Absorption

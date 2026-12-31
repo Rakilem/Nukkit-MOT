@@ -1,22 +1,16 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.projectile.EntityGhastFireBall;
 import cn.nukkit.event.entity.EntityDamageByChildEntityEvent;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
-import cn.nukkit.event.entity.EntityDamageEvent;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.Location;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelEventPacket;
 import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +19,8 @@ public class EntityGhast extends EntityFlyingMob {
 
     public static final int NETWORK_ID = 41;
 
-    private boolean attacked;
+    private Vector3 drift;
+    private int driftTime;
 
     public EntityGhast(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -47,11 +42,6 @@ public class EntityGhast extends EntityFlyingMob {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.2;
-    }
-
-    @Override
     public void initEntity() {
         this.setMaxHealth(10);
 
@@ -63,49 +53,24 @@ public class EntityGhast extends EntityFlyingMob {
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        if (creature instanceof Player player) {
-            return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && distance <= 4096;
-        }
-        return false;
+        return creature instanceof Player && super.targetOption(creature, distance);
     }
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.distanceSquared(player) <= (this.attacked ? 4096 : 784)) { // 28 blocks or 64 blocks if attacked)
-            if (Utils.rand()) {
-                this.attackDelay--;
-                return;
-            }
-            if (this.attackDelay == 50) {
-                this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_GHAST);
-            }
-            if (this.attackDelay > 60) {
-                this.attackDelay = 0;
-
-                double f = 1.01;
-                double yaw = this.yaw + Utils.rand(-4.0, 4.0);
-                double pitch = this.pitch + Utils.rand(-4.0, 4.0);
-                Location pos = new Location(this.x - Math.sin(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * 0.5, this.y + this.getEyeHeight(),
-                        this.z + Math.cos(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * 0.5, yaw, pitch, this.level);
-
-                // 暂时不要遍历64格，以免卡顿
-                for (Block block : this.getLineOfSight(28, 28)) {
-                    if (!block.canPassThrough()) {
-                        return;
-                    }
-                }
-
-                EntityGhastFireBall fireball = (EntityGhastFireBall) Entity.createEntity("GhastFireBall", pos, this);
+        if (this.distanceSquared(player) > 4096) {
+            return;
+        }
+        if (this.attackDelay == 50) {
+            this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_GHAST);
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, true);
+        }
+        if (this.attackDelay > 60) {
+            this.attackDelay = 0;
+            this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, false);
+            if (this.aimProjectile("GhastFireBall", player, 1, 0.02) instanceof EntityGhastFireBall fireball) {
                 fireball.setExplode(true);
-                fireball.setMotion(new Vector3(-Math.sin(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * f * f, -Math.sin(FastMath.toRadians(pitch)) * f * f,
-                        Math.cos(FastMath.toRadians(yaw)) * Math.cos(FastMath.toRadians(pitch)) * f * f));
-
-                ProjectileLaunchEvent launch = new ProjectileLaunchEvent(fireball);
-                this.server.getPluginManager().callEvent(launch);
-                if (launch.isCancelled()) {
-                    fireball.close();
-                } else {
-                    fireball.spawnToAll();
+                if (this.launch(fireball)) {
                     this.level.addLevelEvent(this, LevelEventPacket.EVENT_SOUND_GHAST_SHOOT);
                 }
             }
@@ -113,16 +78,29 @@ public class EntityGhast extends EntityFlyingMob {
     }
 
     @Override
-    public boolean attack(EntityDamageEvent ev) {
-        boolean result = super.attack(ev);
+    protected void onTargetChanged(Entity target) {
+        this.attackDelay = Math.min(this.attackDelay, 20);
+        this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, false);
+    }
 
-        if (!ev.isCancelled() && ev instanceof EntityDamageByEntityEvent) {
-            if (((EntityDamageByEntityEvent) ev).getDamager() instanceof Player) {
-                this.attacked = true;
-            }
+    @Override
+    protected int getMaxAltitude() {
+        return 0;
+    }
+
+    /** 攻击时也只是四处飘荡。 Keeps drifting around while it attacks. */
+    @Override
+    protected Vector3 getFlightGoal() {
+        if (this.drift == null || --this.driftTime <= 0 || this.distanceSquared(this.drift) < 4) {
+            this.drift = this.chooseSpot();
+            this.driftTime = 200;
         }
+        return this.drift;
+    }
 
-        return result;
+    @Override
+    protected double getPace() {
+        return 0.5;
     }
 
     @Override
@@ -138,11 +116,6 @@ public class EntityGhast extends EntityFlyingMob {
     @Override
     public int getKillExperience() {
         return 5;
-    }
-
-    @Override
-    public int nearbyDistanceMultiplier() {
-        return 1000; // don't follow
     }
 
     @Override

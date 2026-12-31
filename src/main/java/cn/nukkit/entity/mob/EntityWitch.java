@@ -1,21 +1,14 @@
 package cn.nukkit.entity.mob;
 
-import cn.nukkit.Player;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.item.EntityPotion;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.Location;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.potion.Effect;
 import cn.nukkit.potion.Potion;
 import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,61 +44,31 @@ public class EntityWitch extends EntityWalkingMob {
     }
 
     @Override
-    public boolean targetOption(EntityCreature creature, double distance) {
-        if (creature instanceof Player player) {
-            return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && distance <= 256;
-        }
-        return creature.isAlive() && !creature.closed && distance <= 256;
-    }
-
-    @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 60 && Utils.rand(1, 3) == 2 && this.distanceSquared(player) <= 60) {
-            this.attackDelay = 0;
-            if (player.isAlive() && !player.closed) {
-                for (Block block : this.getLineOfSight(7, 7)) {
-                    if (!block.canPassThrough()) {
-                        return;
-                    }
-                }
-
-                double f = 1;
-                double yaw = this.yaw + Utils.rand(-4.0, 4.0);
-                double yawR = FastMath.toRadians(yaw);
-                double pitchR = FastMath.toRadians(pitch);
-                Location pos = new Location(this.x - Math.sin(yawR) * Math.cos(pitchR) * 0.5, this.y + this.getEyeHeight(),
-                        this.z + Math.cos(yawR) * Math.cos(pitchR) * 0.5, yaw, pitch, this.level);
-
-                if (this.getLevel().getBlockIdAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) != Block.AIR) {
-                    return;
-                }
-
-                EntityPotion thrownPotion = (EntityPotion) Entity.createEntity("ThrownPotion", pos, this);
-
-                double distance = this.distanceSquared(player);
-
-                if (!player.hasEffect(Effect.SLOWNESS) && distance <= 64) {
-                    thrownPotion.potionId = Potion.SLOWNESS;
-                } else if (player.getHealth() >= 8) {
-                    thrownPotion.potionId = Potion.POISON;
-                } else if (!player.hasEffect(Effect.WEAKNESS) && Utils.rand(0, 4) == 0 && distance <= 9) {
-                    thrownPotion.potionId = Potion.WEAKNESS;
-                } else {
-                    thrownPotion.potionId = Potion.HARMING;
-                }
-
-                thrownPotion.setMotion(new Vector3(-Math.sin(yawR) * Math.cos(pitchR) * f * f, -Math.sin(pitchR) * f * f,
-                        Math.cos(yawR) * Math.cos(pitchR) * f * f));
-                ProjectileLaunchEvent launch = new ProjectileLaunchEvent(thrownPotion);
-                this.server.getPluginManager().callEvent(launch);
-                if (launch.isCancelled()) {
-                    thrownPotion.close();
-                } else {
-                    thrownPotion.spawnToAll();
-                    this.level.addSoundToViewers(this, Sound.MOB_WITCH_THROW);
-                }
+        double distance = this.distanceSquared(player);
+        if (this.attackDelay <= 60 || distance > 100) {
+            return;
+        }
+        this.attackDelay = 0;
+        if (this.aimProjectile("ThrownPotion", player, 0.75, 0.02) instanceof EntityPotion potion) {
+            potion.potionId = choosePotion(player, distance);
+            if (this.launch(potion)) {
+                this.level.addSoundToViewers(this, Sound.MOB_WITCH_THROW);
             }
         }
+    }
+
+    private static int choosePotion(Entity player, double distanceSquared) {
+        if (!player.hasEffect(Effect.SLOWNESS) && distanceSquared >= 64) {
+            return Potion.SLOWNESS;
+        }
+        if (!player.hasEffect(Effect.POISON) && player.getHealth() >= 8) {
+            return Potion.POISON;
+        }
+        if (!player.hasEffect(Effect.WEAKNESS) && Utils.rand(0, 3) == 0 && distanceSquared <= 9) {
+            return Potion.WEAKNESS;
+        }
+        return Potion.HARMING;
     }
 
     @Override

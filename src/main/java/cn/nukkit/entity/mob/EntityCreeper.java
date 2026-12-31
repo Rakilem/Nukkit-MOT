@@ -28,6 +28,9 @@ public class EntityCreeper extends EntityWalkingMob implements EntityExplosive {
     private short bombTime = 0;
     private int explodeTimer;
 
+    private static final double SWELL_START_SQUARED = 2.5 * 2.5;
+    private static final double SWELL_STOP_SQUARED = 6 * 6;
+
     public EntityCreeper(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
     }
@@ -45,11 +48,6 @@ public class EntityCreeper extends EntityWalkingMob implements EntityExplosive {
     @Override
     public float getHeight() {
         return 1.7f;
-    }
-
-    @Override
-    public double getSpeed() {
-        return 0.9;
     }
 
     @Override
@@ -134,9 +132,12 @@ public class EntityCreeper extends EntityWalkingMob implements EntityExplosive {
         }
         if (target != null) {
             double distance = target.distanceSquared(this);
-            if (distance <= 16) { // 4 blocks
+            // 靠近并看得见时才点燃，拉开距离后熄灭。
+            // Primes only when it is close and sees the target, and calms down once the target got away.
+            if (distance <= (this.bombTime > 0 ? SWELL_STOP_SQUARED : SWELL_START_SQUARED) && this.isInSight()) {
                 if (target instanceof EntityCreature) {
                     if (this.explodeTimer <= 0) {
+                        this.stayTime = 2;
                         if (bombTime == 0) {
                             this.getLevel().addLevelEvent(this, LevelEventPacket.EVENT_SOUND_TNT);
                             this.setDataFlag(DATA_FLAGS, DATA_FLAG_IGNITED, true);
@@ -146,9 +147,6 @@ public class EntityCreeper extends EntityWalkingMob implements EntityExplosive {
                             this.explode();
                             return false;
                         }
-                    }
-                    if (distance <= 1) {
-                        this.stayTime = 10;
                     }
                 }
             } else {

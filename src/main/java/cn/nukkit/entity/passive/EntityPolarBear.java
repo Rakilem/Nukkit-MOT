@@ -12,7 +12,6 @@ import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Utils;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class EntityPolarBear extends EntityWalkingMob {
@@ -47,11 +46,6 @@ public class EntityPolarBear extends EntityWalkingMob {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.25;
-    }
-
-    @Override
     public void initEntity() {
         this.setMaxHealth(30);
 
@@ -72,26 +66,13 @@ public class EntityPolarBear extends EntityWalkingMob {
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        return this.isAngry() && super.targetOption(creature, distance);
+        return (this.isAngry() || !(creature instanceof Player) && !this.isBaby()) && super.targetOption(creature, distance);
     }
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 23 && this.distanceSquared(player) < 1.44) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        if (this.attackDelay > 23 && this.canReach(player)) {
+            this.hit(player);
         }
     }
 
@@ -107,9 +88,16 @@ public class EntityPolarBear extends EntityWalkingMob {
     public boolean attack(EntityDamageEvent ev) {
         super.attack(ev);
 
-        if (!ev.isCancelled() && ev instanceof EntityDamageByEntityEvent) {
-            if (((EntityDamageByEntityEvent) ev).getDamager() instanceof Player) {
-                this.setAngry(2400);
+        if (!ev.isCancelled() && ev instanceof EntityDamageByEntityEvent event && event.getDamager() instanceof Player player) {
+            this.setAngry(2400);
+            if (this.isBaby() && this.canRetaliate(player)) {
+                // 幼熊受伤时，附近的成年熊会来保护它。 Adults nearby come to defend a cub.
+                this.forEachNearby(EntityPolarBear.class, 20, bear -> {
+                    if (!bear.isBaby()) {
+                        bear.setAngry(2400);
+                        bear.setTarget(player);
+                    }
+                });
             }
         }
 

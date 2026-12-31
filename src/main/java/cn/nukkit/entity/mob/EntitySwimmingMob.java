@@ -182,7 +182,7 @@ public abstract class EntitySwimmingMob extends EntitySwimming implements Entity
 
     @Override
     protected Entity getAttackTarget(Vector3 target) {
-        if (isMeetAttackConditions(target)) {
+        if (isMeetAttackConditions(target) && (this.isInSight() || target != this.followTarget)) {
             Entity entity = (Entity) target;
             if (!entity.isClosed() && (target != this.followTarget || this.canAttack)) {
                 return entity;

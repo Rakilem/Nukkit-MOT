@@ -652,6 +652,16 @@ public class EntityEnderDragon extends EntityFlyingMob implements EntityBoss {
         return target;
     }
 
+    /** 总是面向飞行方向，头和身体一致。 Always faces its flight direction with head and body. */
+    @Override
+    protected void turnTowards(double yaw) {
+        this.setBothYaw(yaw);
+    }
+
+    @Override
+    protected void updateGaze(boolean moving) {
+    }
+
     private Vector3 getPortalTarget() {
         int y = this.fight != null && this.fight.hasExitPortal() ? this.fight.getExitPortalLocation().y : 64;
         return new Vector3(0.5, y + 4, 0.5);

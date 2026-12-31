@@ -19,7 +19,6 @@ import cn.nukkit.potion.Effect;
 import cn.nukkit.utils.Utils;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
 
 /**
@@ -138,25 +137,11 @@ public class EntityFrostbite extends EntityWalkingMob implements EntitySmite {
             return;
         }
 
-        if (this.attackDelay < MELEE_ATTACK_TICKS || distanceSquared > 1) {
+        if (this.attackDelay < MELEE_ATTACK_TICKS || !this.canReach(target)) {
             return;
         }
 
-        this.attackDelay = 0;
-        EnumMap<EntityDamageEvent.DamageModifier, Float> damage = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
-        damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-        if (target instanceof Player) {
-            float points = 0;
-            for (Item i : ((Player) target).getInventory().getArmorContents()) {
-                points += this.getArmorPoints(i.getId());
-            }
-
-            damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                    (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-        }
-
-        if (target.attack(new EntityDamageByEntityEvent(this, target, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage))) {
+        if (this.hit(target)) {
             target.addEffect(Effect.getEffect(Effect.FREEZING).setDuration(FREEZING_TICKS_ON_MELEE),
                     EntityPotionEffectEvent.Cause.ATTACK);
         }

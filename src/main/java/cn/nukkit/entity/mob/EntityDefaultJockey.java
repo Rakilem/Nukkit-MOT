@@ -57,11 +57,6 @@ public class EntityDefaultJockey extends EntityWalkingMob {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.5D;
-    }
-
-    @Override
     public String getName() {
         return "DefaultJockey";
     }

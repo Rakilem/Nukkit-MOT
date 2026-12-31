@@ -5,7 +5,6 @@ import cn.nukkit.Server;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.EntityWalking;
-import cn.nukkit.entity.route.WalkerRouteFinder;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -29,7 +28,6 @@ public abstract class EntityWalkingMob extends EntityWalking implements EntityMo
 
     public EntityWalkingMob(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
-        this.route = new WalkerRouteFinder(this);
     }
 
     @Override
@@ -190,7 +188,8 @@ public abstract class EntityWalkingMob extends EntityWalking implements EntityMo
 
     @Override
     protected Entity getAttackTarget(Vector3 target) {
-        if (isMeetAttackConditions(target)) {
+        // 只攻击看得见的目标，不会隔着墙打人。 Attacks what it sees, never through a wall.
+        if (isMeetAttackConditions(target) && (this.isInSight() || target != this.followTarget)) {
             Entity entity = (Entity) target;
             if (!entity.isClosed() && (target != this.followTarget || this.canAttack)) {
                 return entity;

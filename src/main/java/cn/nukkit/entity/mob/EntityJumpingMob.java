@@ -21,6 +21,28 @@ public abstract class EntityJumpingMob extends EntityJumping implements EntityMo
 
     public EntityJumpingMob(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
+        this.route = null; // 直接朝目标跳去 hops straight at the target
+    }
+
+    /** 靠身体接触造成伤害。 Hurts by touching. */
+    @Override
+    protected double getMeleeReach() {
+        return 0.15;
+    }
+
+    @Override
+    protected double stoppingDistance(Entity goal) {
+        return 0;
+    }
+
+    @Override
+    protected int getRestTime() {
+        return Utils.rand(0, 20);
+    }
+
+    @Override
+    protected double getHopStrength() {
+        return 5;
     }
 
     @Override
@@ -177,7 +199,7 @@ public abstract class EntityJumpingMob extends EntityJumping implements EntityMo
 
     @Override
     protected Entity getAttackTarget(Vector3 target) {
-        if (isMeetAttackConditions(target)) {
+        if (isMeetAttackConditions(target) && (this.isInSight() || target != this.followTarget)) {
             Entity entity = (Entity) target;
             if (!entity.isClosed() && (target != this.followTarget || this.canAttack)) {
                 return entity;

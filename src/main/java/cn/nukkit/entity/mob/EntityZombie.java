@@ -7,7 +7,6 @@ import cn.nukkit.entity.BaseEntity;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntitySmite;
 import cn.nukkit.event.entity.CreatureSpawnEvent;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemShovelIron;
@@ -29,7 +28,6 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -78,11 +76,6 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
     @Override
     public float getHeight() {
         return 1.95f;
-    }
-
-    @Override
-    public double getSpeed() {
-        return this.isBaby() ? 1.6 : 1.1;
     }
 
     @Override
@@ -147,21 +140,8 @@ public class EntityZombie extends EntityWalkingMob implements EntitySmite {
             return;
         }
 
-        if (this.attackDelay > 23 && target.distanceSquared(this) <= 1) {
-            this.attackDelay = 0;
-            EnumMap<EntityDamageEvent.DamageModifier, Float> damage = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (target instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) target).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            target.attack(new EntityDamageByEntityEvent(this, target, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        if (this.attackDelay > 23 && this.canReach(target)) {
+            this.hit(target);
             this.playAttack();
         }
     }

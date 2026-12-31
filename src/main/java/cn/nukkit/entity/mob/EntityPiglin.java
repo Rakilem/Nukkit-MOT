@@ -1,24 +1,16 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
-import cn.nukkit.entity.projectile.EntityArrow;
-import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
-import cn.nukkit.event.entity.EntityShootBowEvent;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.Location;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.MobEquipmentPacket;
-import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 /**
  * @author Erik Miller | EinBexiii
@@ -28,7 +20,6 @@ public class EntityPiglin extends EntityWalkingMob {
     public final static int NETWORK_ID = 123;
 
     private int angry;
-    private boolean angryFlagSet;
 
     @Override
     public int getNetworkId() {
@@ -63,45 +54,11 @@ public class EntityPiglin extends EntityWalkingMob {
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 80 && Utils.rand(1, 32) < 4 && this.distanceSquared(player) <= 100) {
-            this.attackDelay = 0;
-
-            double f = 1.5;
-            double yaw = this.yaw;
-            double pitch = this.pitch;
-            double yawR = FastMath.toRadians(yaw);
-            double pitchR = FastMath.toRadians(pitch);
-            Location pos = new Location(this.x - Math.sin(yawR) * Math.cos(pitchR) * 0.5, this.y + this.getHeight() - 0.18,
-                    this.z + Math.cos(yawR) * Math.cos(pitchR) * 0.5, yaw, pitch, this.level);
-
-            if (this.getLevel().getBlockIdAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) == Block.AIR) {
-                Entity k = Entity.createEntity("Arrow", pos, this);
-                if (!(k instanceof EntityArrow arrow)) {
-                    return;
-                }
-
-                setProjectileMotion(arrow, pitch, yawR, pitchR, f);
-
-                EntityShootBowEvent ev = new EntityShootBowEvent(this, Item.get(Item.ARROW, 0, 1), arrow, f);
-                this.server.getPluginManager().callEvent(ev);
-
-                EntityProjectile projectile = ev.getProjectile();
-                if (ev.isCancelled()) {
-                    projectile.close();
-                } else {
-                    ProjectileLaunchEvent launch = new ProjectileLaunchEvent(projectile);
-                    this.server.getPluginManager().callEvent(launch);
-                    if (launch.isCancelled()) {
-                        projectile.close();
-                    } else {
-                        projectile.namedTag.putDouble("damage", 4);
-                        projectile.spawnToAll();
-                        ((EntityArrow) projectile).setPickupMode(EntityArrow.PICKUP_NONE);
-                        this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_CROSSBOW_SHOOT);
-                    }
-                }
-            }
+        if (this.attackDelay <= 60 || this.distanceSquared(player) > 100) {
+            return;
         }
+        this.attackDelay = 0;
+        this.shootArrow(player, 1.5, LevelSoundEventPacket.SOUND_CROSSBOW_SHOOT, arrow -> arrow.namedTag.putDouble("damage", 4));
     }
 
     public boolean isAngry() {
@@ -110,8 +67,7 @@ public class EntityPiglin extends EntityWalkingMob {
 
     public void setAngry(int val) {
         this.angry = val;
-        this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, val > 0);
-        this.angryFlagSet = val > 0;
+        this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, val > 0 || this.followTarget != null);
     }
 
     private static boolean isWearingGold(Player p) {
@@ -126,10 +82,13 @@ public class EntityPiglin extends EntityWalkingMob {
     public boolean attack(EntityDamageEvent ev) {
         super.attack(ev);
 
-        if (!ev.isCancelled() && ev instanceof EntityDamageByEntityEvent) {
-            if (((EntityDamageByEntityEvent) ev).getDamager() instanceof Player) {
-                this.setAngry(600);
-            }
+        if (!ev.isCancelled() && ev instanceof EntityDamageByEntityEvent event && event.getDamager() instanceof Player player
+                && this.canRetaliate(player)) {
+            this.setAngry(600);
+            this.forEachNearby(EntityPiglin.class, 16, piglin -> {
+                piglin.setAngry(600);
+                piglin.setTarget(player);
+            });
         }
 
         return true;
@@ -137,23 +96,15 @@ public class EntityPiglin extends EntityWalkingMob {
 
     @Override
     public boolean targetOption(EntityCreature creature, double distance) {
-        if (distance <= 100 && this.isAngry() && creature instanceof EntityPiglin && !((EntityPiglin) creature).isAngry()) {
-            ((EntityPiglin) creature).setAngry(600);
-        }
-        boolean hasTarget = creature instanceof Player && (this.isAngry() || !isWearingGold((Player) creature)) && super.targetOption(creature, distance);
-        if (hasTarget) {
-            if (!this.angryFlagSet) {
-                this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, true);
-                this.angryFlagSet = true;
-            }
-        } else {
-            if (this.angryFlagSet) {
-                this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, false);
-                this.angryFlagSet = false;
-                this.stayTime = 100;
-            }
-        }
-        return hasTarget;
+        return (!(creature instanceof Player player) || this.isAngry() || !isWearingGold(player))
+                && super.targetOption(creature, distance);
+    }
+
+    @Override
+    protected void onTargetChanged(Entity target) {
+        this.setDataFlag(DATA_FLAGS, DATA_FLAG_CHARGED, target != null);
+        // 先装填弩。 Loads the crossbow first.
+        this.attackDelay = Math.min(this.attackDelay, 35);
     }
 
     @Override

@@ -1,27 +1,18 @@
 package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntitySmite;
-import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.entity.projectile.EntityThrownTrident;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
-import cn.nukkit.event.entity.EntityDamageEvent;
-import cn.nukkit.event.entity.EntityShootBowEvent;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.item.Item;
-import cn.nukkit.level.Location;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.nbt.NBTIO;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.LevelSoundEventPacket;
 import cn.nukkit.network.protocol.MobEquipmentPacket;
 import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
 
 public class EntityDrowned extends EntityWalkingMob implements EntitySmite {
@@ -66,56 +57,16 @@ public class EntityDrowned extends EntityWalkingMob implements EntitySmite {
 
     @Override
     public void attackEntity(Entity player) {
-        if (this.attackDelay > 23 && player.distanceSquared(this) <= 1) {
-            this.attackDelay = 0;
-            EnumMap<EntityDamageEvent.DamageModifier, Float> damage = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
-
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
-
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+        if (this.attackDelay > 23 && this.canReach(player)) {
+            this.hit(player);
             this.playAttack();
-        } else if (tool != null && tool.getId() == Item.TRIDENT && this.attackDelay > 120 && Utils.rand(1, 32) < 4 && this.distanceSquared(player) <= 55) {
+        } else if (tool != null && tool.getId() == Item.TRIDENT && this.attackDelay > 60 && this.distanceSquared(player) <= 100) {
             this.attackDelay = 0;
-
-            double f = 1.3;
-            double yaw = this.yaw;
-            double pitch = this.pitch;
-            double yawR = FastMath.toRadians(yaw);
-            double pitchR = FastMath.toRadians(pitch);
-            Location pos = new Location(this.x - Math.sin(yawR) * Math.cos(pitchR) * 0.5, this.y + this.getHeight() - 0.18,
-                    this.z + Math.cos(yawR) * Math.cos(pitchR) * 0.5, yaw, pitch, this.level);
-            if (this.getLevel().getBlockIdAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) == Block.AIR) {
-                Entity k = Entity.createEntity("ThrownTrident", pos, this);
-                if (!(k instanceof EntityThrownTrident trident)) {
-                    return;
-                }
-
-                setProjectileMotion(trident, pitch, yawR, pitchR, f);
-
-                EntityShootBowEvent ev = new EntityShootBowEvent(this, Item.get(Item.TRIDENT, 0, 1), trident, f);
-                this.server.getPluginManager().callEvent(ev);
-
-                EntityProjectile projectile = ev.getProjectile();
-                if (ev.isCancelled()) {
-                    projectile.close();
-                } else {
-                    ProjectileLaunchEvent launch = new ProjectileLaunchEvent(projectile);
-                    this.server.getPluginManager().callEvent(launch);
-                    if (launch.isCancelled()) {
-                        projectile.close();
-                    } else {
-                        projectile.spawnToAll();
-                        ((EntityThrownTrident) projectile).setPickupMode(EntityThrownTrident.PICKUP_NONE);
-                        this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_THROW);
-                    }
+            double speed = 1.6;
+            if (this.aimProjectile("ThrownTrident", player, speed, this.shootingSpread()) instanceof EntityThrownTrident trident) {
+                trident.setPickupMode(EntityThrownTrident.PICKUP_NONE);
+                if (this.shoot(trident, Item.get(Item.TRIDENT, 0, 1), speed)) {
+                    this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_ITEM_TRIDENT_THROW);
                 }
             }
         }

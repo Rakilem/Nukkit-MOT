@@ -1,21 +1,20 @@
 package cn.nukkit.entity.mob;
 
-import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
-import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.EntitySmite;
-import cn.nukkit.event.entity.EntityDamageByEntityEvent;
-import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.format.FullChunk;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.utils.Utils;
-
-import java.util.HashMap;
 
 public class EntityPhantom extends EntityFlyingMob implements EntitySmite {
 
     public static final int NETWORK_ID = 58;
+
+    private boolean swooping;
+    private int nextTurn;
+    private double circle;
 
     public EntityPhantom(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -37,11 +36,6 @@ public class EntityPhantom extends EntityFlyingMob implements EntitySmite {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.8;
-    }
-
-    @Override
     public void initEntity() {
         this.setMaxHealth(20);
 
@@ -51,31 +45,54 @@ public class EntityPhantom extends EntityFlyingMob implements EntitySmite {
     }
 
     @Override
-    public boolean targetOption(EntityCreature creature, double distance) {
-        if (creature instanceof Player player) {
-            return player.spawned && player.isAlive() && !player.closed && (player.isSurvival() || player.isAdventure()) && distance <= 1024;
+    public void attackEntity(Entity player) {
+        if (this.swooping && this.attackDelay > 23 && this.canReach(player)) {
+            this.hit(player);
+            this.endSwoop();
         }
-        return creature.isAlive() && !creature.closed && distance <= 1024;
     }
 
     @Override
-    public void attackEntity(Entity player) {
-        if (this.attackDelay > 23 && player.distanceSquared(this) <= 1) {
-            this.attackDelay = 0;
-            HashMap<EntityDamageEvent.DamageModifier, Float> damage = new HashMap<>();
-            damage.put(EntityDamageEvent.DamageModifier.BASE, (float) this.getDamage());
+    protected int getMaxAltitude() {
+        return 0;
+    }
 
-            if (player instanceof Player) {
-                float points = 0;
-                for (Item i : ((Player) player).getInventory().getArmorContents()) {
-                    points += this.getArmorPoints(i.getId());
-                }
+    @Override
+    protected int getRestTime() {
+        return 0;
+    }
 
-                damage.put(EntityDamageEvent.DamageModifier.ARMOR,
-                        (float) (damage.getOrDefault(EntityDamageEvent.DamageModifier.ARMOR, 0f) - Math.floor(damage.getOrDefault(EntityDamageEvent.DamageModifier.BASE, 1f) * points * 0.04)));
-            }
-            player.attack(new EntityDamageByEntityEvent(this, player, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+    /** 在目标上空盘旋，每隔一段时间俯冲一次。 Circles above the target and swoops down on it from time to time. */
+    @Override
+    protected Vector3 getFlightGoal() {
+        if (this.followTarget == null) {
+            this.swooping = false;
+            return super.getFlightGoal();
         }
+        if (this.age >= this.nextTurn) {
+            if (this.swooping || !this.isInSight()) {
+                this.endSwoop();
+            } else {
+                this.swooping = true;
+                this.nextTurn = this.age + 100;
+            }
+        }
+        if (this.swooping) {
+            return this.levelWith(this.followTarget);
+        }
+        this.circle += 0.06;
+        return new Vector3(this.followTarget.x + Math.cos(this.circle) * 10, this.followTarget.y + 12
+                + Math.sin(this.circle * 0.7) * 3, this.followTarget.z + Math.sin(this.circle) * 10);
+    }
+
+    private void endSwoop() {
+        this.swooping = false;
+        this.nextTurn = this.age + Utils.rand(100, 200);
+    }
+
+    @Override
+    protected double getPace() {
+        return this.swooping ? 1.5 : 1;
     }
 
     @Override

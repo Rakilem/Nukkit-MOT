@@ -2,14 +2,9 @@ package cn.nukkit.entity.mob;
 
 import cn.nukkit.Player;
 import cn.nukkit.block.Block;
-import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.projectile.EntityArrow;
-import cn.nukkit.entity.projectile.EntityProjectile;
-import cn.nukkit.event.entity.EntityShootBowEvent;
-import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemShears;
-import cn.nukkit.level.Location;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
@@ -85,111 +80,14 @@ public class EntityBogged extends EntitySkeleton {
     }
 
     @Override
-    public void attackEntity(Entity player) {
-        if (this.attackDelay > 30 && Utils.rand(1, 32) < 4) {
-            this.attackDelay = 0;
+    protected int shootInterval() {
+        return this.server.getDifficulty() > 2 ? 50 : 70;
+    }
 
-            double distanceToTarget = Math.sqrt(this.distanceSquared(player));
-
-            for (Block block : this.getLineOfSight(15, 15)) {
-                if (!block.canPassThrough()) {
-                    double blockDist = Math.sqrt(this.distanceSquared(this.temporalVector.setComponents(block.getX(), block.getY(), block.getZ())));
-                    if (blockDist < distanceToTarget - 1) {
-                        return;
-                    }
-                }
-            }
-
-            double f = 1.3;
-
-            double dx = player.x - this.x;
-            double dz = player.z - this.z;
-
-            double targetHeight = player.getHeight() * 0.85;
-            double targetY = player.y + targetHeight;
-
-            double myY = this.y + this.getEyeHeight();
-            double dy = targetY - myY;
-
-            double distanceXZ = Math.sqrt(dx * dx + dz * dz);
-
-            double yaw = Math.toDegrees(Math.atan2(dz, dx)) - 90;
-            if (yaw < 0) yaw += 360;
-
-            double basePitch = -Math.toDegrees(Math.atan2(dy, distanceXZ));
-
-            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            double pitchCorrection = 0;
-
-            if (distance > 3) {
-                pitchCorrection = Math.min(20, distance * 0.5);
-            }
-
-            double pitch = basePitch + pitchCorrection;
-
-            pitch = Math.max(-40, Math.min(40, pitch));
-
-            double yawR = Math.toRadians(yaw);
-            double pitchR = Math.toRadians(pitch);
-
-            double shootY = this.y + this.getEyeHeight();
-            if (pitch > -5) {
-                shootY += 0.15;
-            }
-
-            Location pos = new Location(
-                    this.x - Math.sin(yawR) * Math.cos(pitchR) * 0.5,
-                    shootY,
-                    this.z + Math.cos(yawR) * Math.cos(pitchR) * 0.5,
-                    yaw, pitch, this.level
-            );
-
-            if (this.getLevel().getBlockIdAt(pos.getFloorX(), pos.getFloorY(), pos.getFloorZ()) == Block.AIR) {
-                Entity k = Entity.createEntity("Arrow", pos, this);
-                if (!(k instanceof EntityArrow arrow)) {
-                    return;
-                }
-
-                arrow.getMobEffects().put(Effect.POISON, Objects.requireNonNull(Effect.getEffect(Effect.POISON)).setDuration(100));
-                arrow.setFullEffect(true);
-
-                double motionX = -Math.sin(yawR) * Math.cos(pitchR);
-                double motionY = -Math.sin(pitchR);
-                double motionZ = Math.cos(yawR) * Math.cos(pitchR);
-
-                if (pitch > -20) {
-                    motionY += 0.08;
-                }
-
-                Vector3 motion = new Vector3(motionX, motionY, motionZ).multiply(f);
-
-                if (distance < 4) {
-                    motion.y *= 0.7;
-                } else if (distance > 10) {
-                    motion.multiply(1.0 + (distance - 10) * 0.02);
-                }
-
-                arrow.setMotion(motion);
-
-                EntityShootBowEvent ev = new EntityShootBowEvent(this, Item.get(Item.ARROW, 0, 1), arrow, f);
-                this.server.getPluginManager().callEvent(ev);
-
-                EntityProjectile projectile = ev.getProjectile();
-                if (ev.isCancelled()) {
-                    projectile.close();
-                } else {
-                    ProjectileLaunchEvent launch = new ProjectileLaunchEvent(projectile);
-                    this.server.getPluginManager().callEvent(launch);
-                    if (launch.isCancelled()) {
-                        projectile.close();
-                    } else {
-                        projectile.spawnToAll();
-                        ((EntityArrow) projectile).setPickupMode(EntityArrow.PICKUP_NONE);
-                        this.level.addLevelSoundEvent(this, LevelSoundEventPacket.SOUND_BOW);
-                    }
-                }
-            }
-        }
+    @Override
+    protected void tipArrow(EntityArrow arrow) {
+        arrow.getMobEffects().put(Effect.POISON, Objects.requireNonNull(Effect.getEffect(Effect.POISON)).setDuration(100));
+        arrow.setFullEffect(true);
     }
 
     @Override
