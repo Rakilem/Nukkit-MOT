@@ -78,15 +78,34 @@ class EntityCreeperTest {
         }
 
         @Test
-        void existingFourBlockBoundaryAndThirtyTickFuseStayUnchanged() {
-            EntityCreature target = creatureAtDistanceSquared(16);
+        void fuseStartsWithinTwoAndAHalfBlocksAndStopsBeyondSix() {
+            EntityCreature target = creatureAtDistanceSquared(6.2501);
             creeper.target = target;
             advance(20);
-            assertTrue(isIgnited(), "Exactly four blocks starts the existing fuse");
-            when(target.distanceSquared(any(Vector3.class))).thenReturn(16.0001);
+            assertFalse(isIgnited(), "Not close enough yet");
+            when(target.distanceSquared(any(Vector3.class))).thenReturn(6.25);
+            advance(10);
+            assertTrue(isIgnited(), "Exactly 2.5 blocks start the fuse");
+            when(target.distanceSquared(any(Vector3.class))).thenReturn(36.0);
+            advance(10);
+            assertTrue(isIgnited(), "The fuse keeps burning up to six blocks");
+            when(target.distanceSquared(any(Vector3.class))).thenReturn(36.0001);
             assertTrue(step());
-            assertFalse(isIgnited(), "Moving beyond four blocks keeps the existing reset");
-            when(target.distanceSquared(any(Vector3.class))).thenReturn(16.0);
+            assertFalse(isIgnited(), "The target got away");
+            when(target.distanceSquared(any(Vector3.class))).thenReturn(6.25);
+            assertFreshFuse();
+        }
+
+        @Test
+        void fuseNeedsAViewOfTheTarget() {
+            creeper.target = creatureAtDistanceSquared(4);
+            advance(20);
+            assertTrue(isIgnited());
+            creeper.inSight = false;
+            assertTrue(step());
+            assertFalse(isIgnited(), "Nothing is primed through a wall");
+            advance(40);
+            creeper.inSight = true;
             assertFreshFuse();
         }
 
@@ -149,6 +168,7 @@ class EntityCreeperTest {
 
         private static final class Creeper extends EntityCreeper {
             private Vector3 target;
+            private boolean inSight = true;
             private int explosions;
 
             private Creeper(FullChunk chunk, CompoundTag tag) {
@@ -158,6 +178,11 @@ class EntityCreeperTest {
             @Override
             public Vector3 updateMove(int tickDiff) {
                 return target;
+            }
+
+            @Override
+            protected boolean isInSight() {
+                return inSight;
             }
 
             @Override

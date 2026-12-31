@@ -44,21 +44,20 @@ class WalkingPlayerTargetSearchTest {
     }
 
     @Test
-    void nativeFarmKeepsLegacyLastAcceptedPlayerAndBothTargetFields(@TempDir Path directory) throws Exception {
+    void nativeFarmPicksTheNearestPlayerAndSetsBothTargetFields(@TempDir Path directory) throws Exception {
         Fixture f = Fixture.real(directory);
         EntityCow cow = f.cow(0, 0);
         for (int i = 0; i < 150; i++) f.cow(1, 1);
         Player first = f.player(11, -2, 0, Item.WHEAT);
-        Player second = f.player(1039, 2, 0, Item.WHEAT);
+        f.player(1039, 3, 0, Item.WHEAT);
         f.player(61, 1, 1, Item.STONE);
         f.player(4051, 0, 0, Item.WHEAT).closed = true;
         f.player(91, 7.1, 0, Item.WHEAT);
-        Player expected = legacyLastPlayer(cow, f.level.getNearbyEntities(EntityRanges.createTargetSearchBox(cow), cow, false));
-        assertTrue(expected == first || expected == second);
+        assertSame(first, nearestPlayer(cow, f.level.getNearbyEntities(EntityRanges.createTargetSearchBox(cow), cow, false)));
         clearInvocations(f.level);
         cow.checkTarget();
-        assertSame(expected, ((BaseEntity) cow).followTarget);
-        assertSame(expected, ((BaseEntity) cow).target);
+        assertSame(first, ((BaseEntity) cow).followTarget);
+        assertSame(first, ((BaseEntity) cow).target);
         assertEquals(0, cow.stayTime);
         assertEquals(0, ((BaseEntity) cow).moveTime);
         verify(f.level).getNearbyPlayerTargets(any(), same(cow));
@@ -215,7 +214,7 @@ class WalkingPlayerTargetSearchTest {
 
     private static void assertLegacySelection(Fixture f, EntityCow cow) {
         f.level.setDirtyNearby(cow);
-        Player expected = legacyLastPlayer(cow, f.level.getNearbyEntities(EntityRanges.createTargetSearchBox(cow), cow, false));
+        Player expected = nearestPlayer(cow, f.level.getNearbyEntities(EntityRanges.createTargetSearchBox(cow), cow, false));
         cow.checkTarget();
         assertSame(expected, ((BaseEntity) cow).followTarget);
         if (expected != null) assertSame(expected, ((BaseEntity) cow).target);
@@ -231,20 +230,23 @@ class WalkingPlayerTargetSearchTest {
 
     private static void assertSameWarmSelection(Fixture f, EntityCow cow, EntityCow reference, AxisAlignedBB box, Player expected) {
         reset(cow);
-        assertSame(expected, legacyLastPlayer(reference, f.level.getNearbyEntities(box, reference, false, true)));
+        assertSame(expected, nearestPlayer(reference, f.level.getNearbyEntities(box, reference, false, true)));
         cow.checkTarget();
         assertSame(expected, ((BaseEntity) cow).followTarget);
         assertSame(expected, ((BaseEntity) cow).target);
     }
 
-    private static Player legacyLastPlayer(EntityCow cow, Entity[] candidates) {
-        Player last = null;
+    private static Player nearestPlayer(EntityCow cow, Entity[] candidates) {
+        Player nearest = null;
         for (Entity entity : candidates) {
             if (entity == cow || !(entity instanceof EntityCreature creature) || entity.closed || !cow.canTarget(entity)) continue;
             if (creature instanceof BaseEntity base && base.isFriendly() == cow.isFriendly() && !cow.isInLove()) continue;
-            if (cow.targetOption(creature, cow.distanceSquared(creature))) last = (Player) creature;
+            if (cow.targetOption(creature, cow.distanceSquared(creature))
+                    && (nearest == null || cow.distanceSquared(creature) < cow.distanceSquared(nearest))) {
+                nearest = (Player) creature;
+            }
         }
-        return last;
+        return nearest;
     }
 
     private static void reset(EntityCow cow) {

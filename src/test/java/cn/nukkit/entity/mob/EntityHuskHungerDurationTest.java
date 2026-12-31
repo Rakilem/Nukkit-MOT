@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -42,20 +43,21 @@ class EntityHuskHungerDurationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"23,0.5", "24,1.01"})
+    @CsvSource({"23,0.5", "24,1.5"})
     void cooldownAndRangeStillPreventTheAttack(int delay, double distance) throws Exception {
         List<Effect> effects = new ArrayList<>();
         Entity target = target(true, true, effects);
-        when(target.distanceSquared(any(Entity.class))).thenReturn(distance);
+        target.x = distance;
         husk(delay).attackEntity(target);
         assertTrue(effects.isEmpty());
         verify(target, never()).attack(any(EntityDamageEvent.class));
     }
 
     private static EntityHusk husk(int delay) throws Exception {
-        EntityHusk husk = mock(EntityHusk.class);
-        when(husk.getDamage()).thenReturn(3);
-        doCallRealMethod().when(husk).attackEntity(any(Entity.class));
+        EntityHusk husk = mock(EntityHusk.class, CALLS_REAL_METHODS);
+        doReturn(3).when(husk).getDamage();
+        doReturn(false).when(husk).hasEffect(anyInt());
+        doReturn(Map.of()).when(husk).getViewers();
         for (Class<?> type = EntityHusk.class; type != null; type = type.getSuperclass()) {
             try {
                 Field field = type.getDeclaredField("attackDelay");

@@ -15,6 +15,7 @@ class WalkerRouteFinderNullParentTest {
         Vector3 start = new Vector3(0.5, 64, 0.5);
         EntityWalking entity = mock(EntityWalking.class);
         when(entity.getLevel()).thenReturn(mock(Level.class));
+        when(entity.getWalkingProfile()).thenReturn(new WalkingProfile(0.6, 1.9, true, true, false, false));
         WalkerRouteFinder routeFinder = new WalkerRouteFinder(entity, start, start.clone());
 
         routeFinder.search();

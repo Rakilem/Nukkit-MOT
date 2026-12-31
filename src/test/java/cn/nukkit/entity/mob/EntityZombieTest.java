@@ -32,23 +32,21 @@ class EntityZombieTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"23,0.5,false", "24,1.0,true", "24,1.000001,false", "24,NaN,false"})
-    void delayAndRangeKeepTheirBoundaryAndShortCircuit(int delay, double distance, boolean attacks) {
+    @CsvSource({"23,0.5,false", "24,1.1,true", "24,1.11,false", "24,NaN,false"})
+    void delayAndReachDecideAboutTheAttack(int delay, double distance, boolean attacks) {
         Fixture fixture = new Fixture(false);
         fixture.zombie.arm(delay);
-        fixture.distance = distance;
+        fixture.target.x = distance;
 
         fixture.zombie.attackEntity(fixture.target);
 
         assertEquals(attacks ? 1 : 0, fixture.events.size());
         assertEquals(attacks ? 0 : delay, fixture.zombie.delay());
-        if (delay <= 23) {
-            assertTrue(fixture.trace.isEmpty(), "Cooldown must skip even the target distance getter");
-        } else if (!attacks) {
-            assertEquals(List.of("distance"), fixture.trace);
-        } else {
-            assertEquals(List.of("distance", "damage", "target.hasResistance", "zombie.hasStrength",
+        if (attacks) {
+            assertEquals(List.of("damage", "target.hasResistance", "zombie.hasStrength",
                     "zombie.hasWeakness", "attack", "animation"), fixture.trace);
+        } else {
+            assertTrue(fixture.trace.isEmpty(), "nothing is computed without an attack");
         }
     }
 
@@ -90,7 +88,7 @@ class EntityZombieTest {
             finalDamage += -2.8f;
             sameBits(finalDamage, event.getFinalDamage());
 
-            List<String> expected = new ArrayList<>(List.of("distance", "damage"));
+            List<String> expected = new ArrayList<>(List.of("damage"));
             if (variant != 0) {
                 expected.add("inventory");
                 expected.add("armor");
@@ -191,7 +189,6 @@ class EntityZombieTest {
         final TestZombie zombie = new ObjenesisStd().newInstance(TestZombie.class);
         final Entity target;
         final PlayerInventory inventory;
-        double distance = 1;
         boolean accepts = true;
         Effect resistance;
         Consumer<EntityDamageByEntityEvent> onAttack;
@@ -202,11 +199,6 @@ class EntityZombieTest {
             zombie.arm(24);
             target = player ? mock(Player.class) : mock(EntityZombie.class);
             inventory = player ? mock(PlayerInventory.class) : null;
-            when(target.distanceSquared(any(Entity.class))).thenAnswer(call -> {
-                trace.add("distance");
-                assertTrue(zombie.delay() > 23);
-                return distance;
-            });
             if (player) {
                 when(((Player) target).getInventory()).thenAnswer(call -> {
                     trace.add("inventory");

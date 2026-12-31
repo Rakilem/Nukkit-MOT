@@ -96,6 +96,7 @@ class WitherNaturalTargetTest {
             when(cow.isFriendly()).thenReturn(true);
             when(horse.isFriendly()).thenReturn(true);
             when(wither.distanceSquared(any())).thenCallRealMethod();
+            when(wither.hasLineOfSight(any())).thenReturn(true);
             doCallRealMethod().when(wither).targetOption(any(), anyDouble());
             doCallRealMethod().when(wither).canTarget(any());
             doCallRealMethod().when(wither).setTarget(any());

@@ -1,20 +1,17 @@
 package cn.nukkit.entity;
 
 import cn.nukkit.MockServer;
-import cn.nukkit.block.Block;
 import cn.nukkit.entity.passive.EntityCow;
 import cn.nukkit.level.GameRules;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.LevelProvider;
-import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.level.vibration.VibrationManager;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.*;
-import cn.nukkit.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
@@ -27,72 +24,21 @@ class WalkingWanderLoadedChunksTest {
     @BeforeAll
     static void init() { MockServer.init(); }
 
-    @Test
-    void unloadedCandidatesNeverLoadChunksAndCanRetryAfterALaterLoad() throws Exception {
-        Fixture f = new Fixture(15.5, 15.5);
-        try (MockedStatic<Utils> random = random()) { f.cow.scan(); }
-        assertNull(f.cow.wanderTarget());
-        assertEquals(0, f.cow.stayTime, "no rest timer that can become stuck in water");
-        verify(f.level, times(10)).getChunkIfLoaded(1, 1);
-        verify(f.level, never()).getHighestBlockAt(anyInt(), anyInt());
-        verify(f.level, never()).getChunk(anyInt(), anyInt(), anyBoolean());
-        verify(f.level, never()).getBlockIdAt(any(FullChunk.class), anyInt(), anyInt(), anyInt());
-        clearInvocations(f.level);
-        BaseFullChunk neighbour = mock(BaseFullChunk.class);
-        when(f.level.getChunkIfLoaded(1, 1)).thenReturn(neighbour);
-        when(neighbour.getHighestBlockAt(3, 3)).thenReturn(70);
-        when(f.level.getBlockIdAt(neighbour, 19, 70, 19)).thenReturn(Block.STONE);
-        try (MockedStatic<Utils> random = random()) { f.cow.scan(); }
-        assertEquals(new Vector3(19.5, 64, 19.5), f.cow.wanderTarget());
-        verify(f.level).getChunkIfLoaded(1, 1);
-    }
-
-    @Test
-    void loadedDryNeighbourPreservesPositionAndReadsItsOwnColumn() throws Exception {
-        Fixture f = new Fixture(15.5, 15.5);
-        BaseFullChunk neighbour = mock(BaseFullChunk.class);
-        when(f.level.getChunkIfLoaded(1, 1)).thenReturn(neighbour);
-        when(neighbour.getHighestBlockAt(3, 3)).thenReturn(70);
-        when(f.level.getBlockIdAt(neighbour, 19, 70, 19)).thenReturn(Block.STONE);
-        try (MockedStatic<Utils> random = random()) { f.cow.scan(); }
-        assertEquals(new Vector3(19.5, 64, 19.5), f.cow.wanderTarget());
-        verify(f.level, times(1)).getChunkIfLoaded(1, 1);
-        verify(f.level).getBlockIdAt(neighbour, 19, 70, 19);
-        verify(f.level, never()).getHighestBlockAt(anyInt(), anyInt());
-    }
-
-    @Test
-    void negativeCoordinatesUseFloorAndLocalColumn() throws Exception {
-        Fixture f = new Fixture(-5.5, -5.5);
-        BaseFullChunk neighbour = mock(BaseFullChunk.class);
-        when(f.level.getChunkIfLoaded(-1, -1)).thenReturn(neighbour);
-        when(neighbour.getHighestBlockAt(14, 14)).thenReturn(63);
-        when(f.level.getBlockIdAt(neighbour, -2, 63, -2)).thenReturn(Block.STONE);
-        try (MockedStatic<Utils> random = random()) { f.cow.scan(); }
-        assertEquals(new Vector3(-1.5, 64, -1.5), f.cow.wanderTarget());
-        verify(neighbour).getHighestBlockAt(14, 14);
-    }
-
-    @Test
-    void loadedWaterKeepsTheExistingTenAttemptFallback() throws Exception {
-        Fixture f = new Fixture(15.5, 15.5);
-        BaseFullChunk neighbour = mock(BaseFullChunk.class);
-        when(f.level.getChunkIfLoaded(1, 1)).thenReturn(neighbour);
-        when(neighbour.getHighestBlockAt(3, 3)).thenReturn(70);
-        when(f.level.getBlockIdAt(neighbour, 19, 70, 19)).thenReturn(Block.WATER);
-        try (MockedStatic<Utils> random = random()) { f.cow.scan(); }
-        assertEquals(new Vector3(19.5, 64, 19.5), f.cow.wanderTarget());
-        verify(f.level, times(10)).getChunkIfLoaded(1, 1);
-    }
-
-    private static MockedStatic<Utils> random() {
-        MockedStatic<Utils> random = mockStatic(Utils.class);
-        random.when(() -> Utils.rand(1, 100)).thenReturn(50);
-        random.when(() -> Utils.rand(80, 200)).thenReturn(80);
-        random.when(() -> Utils.rand(4, 10)).thenReturn(4);
-        random.when(Utils::rand).thenReturn(true);
-        random.when(() -> Utils.rand(-20.0, 20.0)).thenReturn(0.0);
-        return random;
+    /** 闲逛目标附近的地形由寻路读取，那里只看已加载的区块。 The terrain is read by the route search, which only looks at loaded chunks. */
+    @ParameterizedTest
+    @ValueSource(doubles = {15.5, -5.5})
+    void wanderTargetsAreChosenWithoutTouchingChunks(double position) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            Fixture f = new Fixture(position, position);
+            f.cow.scan();
+            Vector3 target = f.cow.wanderTarget();
+            assertNotNull(target);
+            assertTrue(Math.abs(target.x - position) <= 10 && Math.abs(target.z - position) <= 10, target::toString);
+            verify(f.level, never()).getChunkIfLoaded(anyInt(), anyInt());
+            verify(f.level, never()).getChunk(anyInt(), anyInt());
+            verify(f.level, never()).getChunk(anyInt(), anyInt(), anyBoolean());
+            verify(f.level, never()).getHighestBlockAt(anyInt(), anyInt());
+        }
     }
 
     private static final class Cow extends EntityCow {

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -39,8 +40,9 @@ class LocalTargetSearchRangeTest {
         AxisAlignedBB box = EntityRanges.createTargetSearchBox(allay);
         assertEquals(-32, box.getMinX());
         assertEquals(32.6, box.getMaxX());
-        assertEquals(10, EntityRanges.getTargetSearchRange(mock(EntityZombie.class)));
-        assertEquals(32, EntityRanges.getTargetSearchRange(mock(EntityEnderman.class)));
+        // 玩家另行查找，这里只剩其他目标的扫描范围。 Players are looked up separately, this scan is for other targets.
+        assertEquals(16, EntityRanges.getTargetSearchRange(mock(EntityZombie.class)));
+        assertEquals(16, EntityRanges.getTargetSearchRange(mock(EntityEnderman.class)));
         assertEquals(10, EntityRanges.getTargetSearchRange(mock(EntityCow.class)));
         assertEquals(10, EntityRanges.getTargetSearchRange(mock(EntityVillager.class)));
     }
@@ -53,50 +55,40 @@ class LocalTargetSearchRangeTest {
 
     static Stream<Arguments> nativeWalkingRanges() {
         return Stream.of(
-                Arguments.of(EntityZombie.class, 10), Arguments.of(EntityCreeper.class, 10),
-                Arguments.of(EntityEnderman.class, 32), Arguments.of(EntityWitch.class, 16),
+                Arguments.of(EntityZombie.class, 16), Arguments.of(EntityCreeper.class, 16),
+                Arguments.of(EntityEnderman.class, 16), Arguments.of(EntityWitch.class, 10),
                 Arguments.of(EntityWolf.class, 16), Arguments.of(EntityCow.class, 10),
                 Arguments.of(EntityVillager.class, 10), Arguments.of(EntityVillagerV2.class, 10),
                 Arguments.of(EntityPig.class, 10), Arguments.of(EntitySheep.class, 10),
-                Arguments.of(EntityMooshroom.class, 10), Arguments.of(EntityPolarBear.class, 10),
-                Arguments.of(EntityIronGolem.class, 10), Arguments.of(EntityLlama.class, 10),
+                Arguments.of(EntityMooshroom.class, 10), Arguments.of(EntityPolarBear.class, 16),
+                Arguments.of(EntityIronGolem.class, 16), Arguments.of(EntityLlama.class, 10),
                 Arguments.of(EntityHorse.class, 10), Arguments.of(EntityDonkey.class, 10),
                 Arguments.of(EntityMule.class, 7), Arguments.of(EntitySkeletonHorse.class, 0),
-                Arguments.of(EntityZombieHorse.class, 0), Arguments.of(EntitySpider.class, 10),
-                Arguments.of(EntityZombiePigman.class, 10), Arguments.of(EntitySkeleton.class, 16),
+                Arguments.of(EntityZombieHorse.class, 0), Arguments.of(EntitySpider.class, 16),
+                Arguments.of(EntityZombiePigman.class, 16), Arguments.of(EntitySkeleton.class, 16),
                 Arguments.of(EntityStray.class, 16), Arguments.of(EntityBogged.class, 16),
-                Arguments.of(EntityPillager.class, 64), Arguments.of(EntityPiglin.class, 16),
+                Arguments.of(EntityPillager.class, 16), Arguments.of(EntityPiglin.class, 16),
                 Arguments.of(EntityRabbit.class, 10));
     }
 
     @ParameterizedTest
-    @MethodSource("rejectedCandidateStateRanges")
-    void rejectedCandidateStillPerformsLegacyMetadataAndStayTimeReset(Class<? extends EntityWalking> type, int range) throws Exception {
+    @ValueSource(classes = {EntitySkeleton.class, EntityStray.class, EntityBogged.class, EntityPillager.class, EntityPiglin.class})
+    void rejectedCandidatesLeaveTheMobUntouched(Class<? extends EntityWalking> type) throws Exception {
         Fixture f = new Fixture(0, 0, type);
-        Class<?> declaration = type.getMethod("targetOption", EntityCreature.class, double.class).getDeclaringClass();
-        field(f.walker, declaration, "angryFlagSet", true);
-        if (f.walker instanceof EntityPiglin piglin) { when(piglin.isAngry()).thenReturn(true); }
         Player rejected = mock(Player.class);
         rejected.x = 15;
         rejected.y = 64;
         rejected.spawned = true;
         when(rejected.isAlive()).thenReturn(true);
-        when(rejected.isSurvival()).thenReturn(true);
-        when(f.level.getNearbyEntities(any(), same(f.walker), eq(false), eq(true))).thenReturn(new Entity[]{rejected});
+        when(f.level.getPlayers()).thenReturn(Map.of(1L, rejected));
+        when(f.level.getNearbyEntities(any(), same(f.walker), eq(false), eq(true))).thenReturn(new Entity[0]);
         doCallRealMethod().when(f.walker).targetOption(any(), anyDouble());
-        assertEquals(range, EntityRanges.getTargetSearchRange(f.walker), "rejection effects need the legacy candidate set");
+        f.walker.stayTime = 17;
+        f.walker.age = 1; // 本次不查看天敌 not the turn of the look for natural enemies
         f.scan();
-        assertNull(f.walker.followTarget);
-        assertEquals(100, f.walker.stayTime);
         verify(f.walker).targetOption(rejected, 225);
-        Field flag = declaration.getDeclaredField("angryFlagSet");
-        flag.setAccessible(true);
-        assertFalse(flag.getBoolean(f.walker));
-    }
-
-    static Stream<Arguments> rejectedCandidateStateRanges() {
-        return Stream.of(Arguments.of(EntitySkeleton.class, 16), Arguments.of(EntityStray.class, 16),
-                Arguments.of(EntityBogged.class, 16), Arguments.of(EntityPillager.class, 64), Arguments.of(EntityPiglin.class, 16));
+        assertNull(f.walker.followTarget);
+        assertEquals(17, f.walker.stayTime);
     }
 
     @Test
@@ -125,43 +117,40 @@ class LocalTargetSearchRangeTest {
     }
 
     @Test
-    void existingZombieAggroAcceptanceIsStillTenBlocks() {
+    void zombiesNoticePlayersWithin35Blocks() {
         EntityZombie zombie = mock(EntityZombie.class, CALLS_REAL_METHODS);
         Player player = mock(Player.class);
         player.spawned = true;
         when(player.isAlive()).thenReturn(true);
         when(player.isSurvival()).thenReturn(true);
-        assertTrue(zombie.targetOption(player, 100));
-        assertFalse(zombie.targetOption(player, 100.01));
-        assertEquals(10, EntityRanges.getTargetSearchRange(zombie), "broad phase covers existing aggro");
+        assertTrue(zombie.targetOption(player, 35 * 35));
+        assertFalse(zombie.targetOption(player, 35 * 35 + 0.01));
     }
 
     @Test
-    void existingEndermanAggroAcceptanceIsStill32Blocks() {
+    void angryEndermenNoticePlayersWithin64Blocks() {
         EntityEnderman enderman = mock(EntityEnderman.class, CALLS_REAL_METHODS);
         doReturn(true).when(enderman).isAngry();
         Player player = mock(Player.class);
         player.spawned = true;
         when(player.isAlive()).thenReturn(true);
         when(player.isAdventure()).thenReturn(true);
-        assertTrue(enderman.targetOption(player, 1024));
-        assertFalse(enderman.targetOption(player, 1024.01));
-        assertEquals(32, EntityRanges.getTargetSearchRange(enderman));
+        assertTrue(enderman.targetOption(player, 64 * 64));
+        assertFalse(enderman.targetOption(player, 64 * 64 + 0.01));
     }
 
     @Test
-    void permittedCandidateOrderAndStateChangesStayTheSame() throws Exception {
+    void nearestPermittedCandidateIsFollowedAtOnce() throws Exception {
         Fixture f = new Fixture(0, 0);
-        EntityCreature first = creature(3, 0);
-        EntityCreature last = creature(4, 0);
+        EntityCreature near = creature(3, 0);
         when(f.level.getNearbyEntities(any(), same(f.walker), eq(false), eq(true)))
-                .thenReturn(new Entity[]{first, last});
+                .thenReturn(new Entity[]{creature(5, 0), near, creature(4, 0)});
         when(f.walker.targetOption(any(), anyDouble())).thenReturn(true);
         f.walker.stayTime = 50;
         f.walker.moveTime = 80;
         f.scan();
-        assertSame(last, f.walker.followTarget, "keep MOT's existing last-eligible-candidate order");
-        assertSame(last, f.walker.target);
+        assertSame(near, f.walker.followTarget);
+        assertSame(near, f.walker.target);
         assertEquals(0, f.walker.stayTime);
         assertEquals(0, f.walker.moveTime);
     }
@@ -211,7 +200,7 @@ class LocalTargetSearchRangeTest {
         when(f.walker.isKnockback()).thenReturn(true);
         f.scan();
         when(f.walker.isKnockback()).thenReturn(false);
-        f.walker.passengers.add(mock(Entity.class));
+        f.walker.passengers.add(mock(Player.class));
         f.scan();
         verify(f.level, never()).getNearbyEntities(any(), any(), anyBoolean(), anyBoolean());
     }
@@ -298,6 +287,9 @@ class LocalTargetSearchRangeTest {
             when(walker.canTarget(any())).thenReturn(true);
             when(walker.shouldRunTargetCheck()).thenReturn(true);
             when(walker.distanceSquared(any())).thenCallRealMethod();
+            when(walker.followDistance(any())).thenCallRealMethod();
+            when(walker.remembers(any())).thenCallRealMethod();
+            when(walker.hasLineOfSight(any())).thenReturn(true);
             doCallRealMethod().when(walker).checkTarget();
         }
 

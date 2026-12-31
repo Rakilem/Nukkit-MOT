@@ -36,7 +36,7 @@ class ReflectionUsageGuardTest {
      * 和 PlayerLoginTest 的 closeTeardownExecuted 前置，共增加 2 个文件、5 处访问。只允许调低。
      */
     private static final int BASELINE_OFFENDING_FILES = 180;
-    private static final int BASELINE_OCCURRENCES = 353;
+    private static final int BASELINE_OCCURRENCES = 352;
 
     private static final Pattern PRIVATE_STATE_ACCESS = Pattern.compile(
             "getDeclaredField\\(|getDeclaredMethod\\(|privateLookupIn\\(");
