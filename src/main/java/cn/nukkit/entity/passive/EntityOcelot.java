@@ -35,11 +35,6 @@ public class EntityOcelot extends EntityTameableAnimal {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.4;
-    }
-
-    @Override
     protected void initEntity() {
         this.setMaxHealth(10);
 

@@ -34,6 +34,11 @@ public class EntityAxolotl extends EntityFish {
     }
 
     @Override
+    protected boolean needsWater() {
+        return false;
+    }
+
+    @Override
     protected int getBucketMeta() {
         return 12;
     }

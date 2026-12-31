@@ -28,6 +28,16 @@ public class EntityTurtle extends EntityWaterAnimal {
     }
 
     @Override
+    protected boolean needsWater() {
+        return false;
+    }
+
+    @Override
+    protected int getRestTime() {
+        return Utils.rand(40, 160);
+    }
+
+    @Override
     public void initEntity() {
         this.setMaxHealth(30);
 

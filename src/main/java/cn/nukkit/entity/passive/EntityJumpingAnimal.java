@@ -2,6 +2,7 @@ package cn.nukkit.entity.passive;
 
 import cn.nukkit.Player;
 import cn.nukkit.entity.EntityJumping;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.item.Item;
@@ -23,7 +24,7 @@ public abstract class EntityJumpingAnimal extends EntityJumping implements Entit
         boolean result = super.attack(ev);
 
         if (result && !ev.isCancelled() && ev instanceof EntityDamageByEntityEvent entityDamageByEntityEvent) {
-            if (entityDamageByEntityEvent.getDamager() instanceof Player) {
+            if (entityDamageByEntityEvent.getDamager() instanceof EntityLiving) {
                 this.doPanic(true);
             }
         }
@@ -36,11 +37,15 @@ public abstract class EntityJumpingAnimal extends EntityJumping implements Entit
             int time = Utils.rand(60, 100);
             this.panicTicks = time;
             this.stayTime = 0;
-            this.moveTime = time;
-            this.moveMultiplier = 1.8f;
+            this.target = null;
         } else {
-            this.moveMultiplier = 1.0f;
+            this.panicTicks = 0;
         }
+    }
+
+    @Override
+    protected boolean isPanicking() {
+        return this.panicTicks > 0;
     }
 
     public int getPanicTicks() {
@@ -92,17 +97,7 @@ public abstract class EntityJumpingAnimal extends EntityJumping implements Entit
         this.lastUpdate = currentTick;
         this.entityBaseTick(tickDiff);
 
-        Vector3 target = this.updateMove(tickDiff);
-        /*if (target instanceof Player) {
-            if (this.distanceSquared(target) <= 2) {
-                //this.pitch = 22;
-                this.x = this.lastX;
-                this.y = this.lastY;
-                this.z = this.lastZ;
-            }
-        } else if (target != null && this.distanceSquared(target) <= 1) {
-            this.moveTime = 0;
-        }*/
+        this.updateMove(tickDiff);
         return true;
     }
 }

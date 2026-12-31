@@ -3,6 +3,7 @@ package cn.nukkit.entity.passive;
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityControllable;
+import cn.nukkit.entity.EntityCreature;
 import cn.nukkit.entity.EntityMoveable;
 import cn.nukkit.entity.EntityRideable;
 import cn.nukkit.inventory.EntityArmorInventory;
@@ -35,6 +36,7 @@ public class EntityHappyGhast extends EntityFlyingAnimal implements InventoryHol
     };
 
     private EntityArmorInventory armorInventory;
+    private boolean carriesSomebody;
 
     public EntityHappyGhast(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
@@ -106,6 +108,46 @@ public class EntityHappyGhast extends EntityFlyingAnimal implements InventoryHol
     @Override
     public float getHeight() {
         return 4f;
+    }
+
+    @Override
+    public boolean targetOption(EntityCreature creature, double distance) {
+        if (this.isInLove() || !(creature instanceof Player player)) {
+            return super.targetOption(creature, distance);
+        }
+        Item item = player.getInventory().getItemInHandFast();
+        return player.spawned && player.isAlive() && !player.closed && distance <= 256
+                && (item.getId() == Item.SNOWBALL || item instanceof ItemHarness && !this.isHarnessed() && !this.isBaby());
+    }
+
+    @Override
+    public int nearbyDistanceMultiplier() {
+        return this.isBaby() ? 1 : 3;
+    }
+
+    @Override
+    protected int getRestTime() {
+        return Utils.rand(0, 60);
+    }
+
+    /** 有人站在背上时停住不动。 Holds still while somebody stands on its back. */
+    @Override
+    protected Vector3 getFlightGoal() {
+        if (this.age % 5 == 0) {
+            this.carriesSomebody = this.isStoodOn();
+        }
+        return this.carriesSomebody ? null : super.getFlightGoal();
+    }
+
+    private boolean isStoodOn() {
+        double top = this.boundingBox.getMaxY(), reach = this.getWidth() / 2 + 0.3;
+        for (Player player : playersOf(this.level)) {
+            if (player.y > top - 0.5 && player.y < top + 1.5 && Math.abs(player.x - this.x) < reach
+                    && Math.abs(player.z - this.z) < reach && !player.isSpectator()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

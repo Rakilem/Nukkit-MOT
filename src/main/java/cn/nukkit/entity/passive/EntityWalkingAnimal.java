@@ -3,6 +3,7 @@ package cn.nukkit.entity.passive;
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.EntityCreature;
+import cn.nukkit.entity.EntityLiving;
 import cn.nukkit.entity.EntityWalking;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
@@ -15,15 +16,11 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.util.Objects;
-import java.util.Optional;
 
 public abstract class EntityWalkingAnimal extends EntityWalking implements EntityAnimal {
 
     private int panicTicks = 0;
 
-    /**
-     * todo 当玩家靠近友好生物时，看向玩家
-     */
     @Getter
     @Setter
     private int stayLookAt = 0;
@@ -60,9 +57,7 @@ public abstract class EntityWalkingAnimal extends EntityWalking implements Entit
         this.lastUpdate = currentTick;
         this.entityBaseTick(tickDiff);
 
-        // fix look at
-        Optional.ofNullable(this.updateMove(tickDiff))
-                .ifPresent(this::lookAt);
+        this.updateMove(tickDiff);
         return true;
     }
 
@@ -75,12 +70,15 @@ public abstract class EntityWalkingAnimal extends EntityWalking implements Entit
             int time = Utils.rand(60, 100);
             this.panicTicks = time;
             this.stayTime = 0;
-            this.moveTime = time;
-            this.moveMultiplier = 1.8f;
+            this.target = null;
         } else {
             this.panicTicks = 0;
-            this.moveMultiplier = 1.0f;
         }
+    }
+
+    @Override
+    protected boolean isPanicking() {
+        return this.panicTicks > 0;
     }
 
     @Override
@@ -88,7 +86,7 @@ public abstract class EntityWalkingAnimal extends EntityWalking implements Entit
         boolean result = super.attack(ev);
 
         if (result && !ev.isCancelled() && ev instanceof EntityDamageByEntityEvent entityDamageByEntityEvent) {
-            if (entityDamageByEntityEvent.getDamager() instanceof Player) {
+            if (entityDamageByEntityEvent.getDamager() instanceof EntityLiving) {
                 this.doPanic(true);
             }
         }
@@ -102,6 +100,13 @@ public abstract class EntityWalkingAnimal extends EntityWalking implements Entit
             return player.isAlive() && !player.closed && distance <= 49 && this.isFeedItem(Objects.requireNonNullElse(player.getInventory(), EMPTY_INVENTORY).getItemInHandFast());
         }
         return super.targetOption(creature, distance);
+    }
+
+    /** 拿着食物的玩家不可怕。 A player with food is not scary. */
+    @Override
+    protected boolean fears(Entity entity) {
+        return super.fears(entity) && !(entity instanceof Player player && player.getInventory() != null
+                && this.isFeedItem(player.getInventory().getItemInHandFast()));
     }
 
     @Override

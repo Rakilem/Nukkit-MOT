@@ -36,6 +36,16 @@ public class EntityParrot extends EntityFlyingAnimal {
     }
 
     @Override
+    protected boolean landsToRest() {
+        return true;
+    }
+
+    @Override
+    protected int getRestTime() {
+        return Utils.rand(40, 200);
+    }
+
+    @Override
     public void initEntity() {
         this.setMaxHealth(6);
 

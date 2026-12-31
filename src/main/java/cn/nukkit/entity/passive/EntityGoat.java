@@ -45,8 +45,4 @@ public class EntityGoat extends EntityWalkingAnimal {
         return NETWORK_ID;
     }
 
-    @Override
-    public double getSpeed() {
-        return 1.1;
-    }
 }

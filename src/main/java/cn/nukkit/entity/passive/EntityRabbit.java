@@ -43,8 +43,8 @@ public class EntityRabbit extends EntityJumpingAnimal {
     }
 
     @Override
-    public double getSpeed() {
-        return 1.2;
+    protected int getHopDelay() {
+        return this.isFleeing() ? 1 : 10;
     }
 
     @Override

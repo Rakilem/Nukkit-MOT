@@ -38,6 +38,12 @@ public class EntitySquid extends EntityWaterAnimal {
         return 0.95f;
     }
 
+    /** 一下一下地喷水前进。 Moves in pulses. */
+    @Override
+    protected double getStroke() {
+        return Math.max(0.1, 1.8 * Math.sin((this.age + this.getId()) * 0.25));
+    }
+
     @Override
     public void initEntity() {
         this.setMaxHealth(10);

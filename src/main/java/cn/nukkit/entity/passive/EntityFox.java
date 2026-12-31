@@ -1,6 +1,7 @@
 package cn.nukkit.entity.passive;
 
 import cn.nukkit.Player;
+import cn.nukkit.entity.Entity;
 import cn.nukkit.item.Item;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.ItemBreakParticle;
@@ -54,6 +55,11 @@ public class EntityFox extends EntityWalkingAnimal {
             return true;
         }
         return super.onInteract(player, item, clickedPos);
+    }
+
+    @Override
+    protected boolean fears(Entity entity) {
+        return super.fears(entity) && !(entity instanceof Player player && player.isSneaking());
     }
 
     @Override
