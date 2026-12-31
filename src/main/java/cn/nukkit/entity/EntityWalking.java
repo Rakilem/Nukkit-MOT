@@ -1,31 +1,54 @@
 package cn.nukkit.entity;
 
 import cn.nukkit.Player;
-import cn.nukkit.block.*;
+import cn.nukkit.block.Block;
+import cn.nukkit.block.BlockID;
+import cn.nukkit.block.BlockWater;
 import cn.nukkit.entity.mob.EntityDrowned;
-import cn.nukkit.entity.passive.EntityIronGolem;
+import cn.nukkit.entity.mob.EntityMob;
+import cn.nukkit.entity.passive.EntityAnimal;
 import cn.nukkit.entity.passive.EntityLlama;
 import cn.nukkit.entity.passive.EntityPig;
-import cn.nukkit.entity.passive.EntitySkeletonHorse;
 import cn.nukkit.entity.route.RouteFinder;
 import cn.nukkit.entity.route.RouteFinderSearchTask;
 import cn.nukkit.entity.route.RouteFinderThreadPool;
 import cn.nukkit.entity.route.WalkerRouteFinder;
+import cn.nukkit.entity.route.WalkingProfile;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.particle.BubbleParticle;
-import cn.nukkit.math.*;
+import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.NukkitMath;
+import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
+import cn.nukkit.utils.CollisionHelper;
 import cn.nukkit.utils.Utils;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.math3.util.FastMath;
 
-import java.util.List;
-
 public abstract class EntityWalking extends BaseEntity {
+    /** {@link #getSpeed()} 为 1 时每刻前进的距离。 Blocks per tick at a speed of 1. */
+    private static final double GROUND_STEP = 0.0882;
+    private static final double WATER_STEP = 0.05;
     private static final double FLOW_MULTIPLIER = 0.1;
-    private SimpleAxisAlignedBB targetSearchBox;
+    /** 骑手的输入按以前走走停停的平均速度换算。 Keeps the average pace that riders are used to. */
+    private static final double RIDDEN_STEP = 0.79;
+    /** 漂浮时脚底没入水中的深度。 Depth of the feet below the surface while floating. */
+    private static final double FLOAT_DEPTH = 0.4;
+    /** 跳跃高度：15 倍重力，约 1.2 格。 Jump height: 15 times the gravity, about 1.2 blocks. */
+    private static final double JUMP_GRAVITY = 5;
+    private static final double JUMP_HEIGHT = 1.2;
+    private static final double CLIMBING_SPEED = 0.2;
+    private static final double LEAP_SPEED = 0.4;
+    private static final int WANDER_DISTANCE = 10;
+    private static final int ESCAPE_DISTANCE = 10;
+    private static final double PARENT_DISTANCE_SQUARED = 9;
+
+    /** 当前意图的步速倍率。 Pace of what the mob is up to. */
+    private float pace = 1;
+    private Entity knownTarget;
+    /** 正扑向目标，落地前保持水平速度。 Leaping at the target, keeps the momentum until it lands. */
+    private boolean leaping;
 
     @Getter
     @Setter
@@ -33,6 +56,30 @@ public abstract class EntityWalking extends BaseEntity {
 
     public EntityWalking(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
+        this.route = new WalkerRouteFinder(this);
+    }
+
+    /** 供寻路使用的身体数据。 The body as seen by the route search. */
+    public WalkingProfile getWalkingProfile() {
+        MobTraits traits = MobTraits.of(this);
+        double scale = this.getScale();
+        return new WalkingProfile(this.getWidth() * scale, this.getHeight() * scale, traits.floats(),
+                traits.avoidsWater(), this.fireProof, this.canSwimIn(BlockID.STILL_LAVA));
+    }
+
+    @Override
+    protected double getStepHeight() {
+        return MobTraits.of(this).stepHeight();
+    }
+
+    @Override
+    protected boolean isFleeing() {
+        return this.isPanicking() || super.isFleeing();
+    }
+
+    /** 正在惊慌逃跑。 Whether the mob runs around in panic. */
+    protected boolean isPanicking() {
+        return false;
     }
 
     protected void checkTarget() {
@@ -40,300 +87,308 @@ public abstract class EntityWalking extends BaseEntity {
             return;
         }
 
-        if (followTarget instanceof EntityCreature creature && !creature.closed && creature.isAlive()
-                && creature.canBeFollowed() && targetOption(creature, distanceSquared(creature))
-                && (target != null || route instanceof WalkerRouteFinder)) {
+        boolean search = this.shouldRunTargetCheck();
+        if (this.isPanicking()) {
+            this.followTarget = null;
+            this.runAwayFrom(this.getLastAttacker(), MobTraits.of(this).panic());
+            return;
+        }
+        if (TargetFinder.flee(this) || this.keepsFollowing()) {
             return;
         }
 
-        boolean searchForTarget = this.shouldRunTargetCheck();
         this.followTarget = null;
+        if (this.target instanceof Entity) {
+            this.target = null;
+        }
 
-        if (!this.passengers.isEmpty() && !(this instanceof EntityLlama) && !(this instanceof EntityPig)) {
+        if (this.hasPlayerPassenger() && !(this instanceof EntityLlama) && !(this instanceof EntityPig)) {
             return;
         }
 
-        if (searchForTarget) {
-            this.acquireTarget();
+        if (search) {
+            TargetFinder.acquire(this);
         }
 
         if (!this.canSetTemporalTarget()) {
             return;
         }
 
-        if (this.stayTime > 0) {
-            // Rest means rest; the old 5%-per-tick re-roll made standing entities twitch their facing.
-            return;
-        } else if (Utils.rand(1, 100) == 1) {
-            this.stayTime = Utils.rand(80, 200);
-            int wanderX = Utils.rand(4, 10);
-            int wanderZ = Utils.rand(4, 10);
-            this.target = this.add(Utils.rand() ? wanderX : -wanderX, Utils.rand(-20.0, 20.0) / 10, Utils.rand() ? wanderZ : -wanderZ);
-        } else if (this.moveTime <= 0 || this.target == null) {
-            this.stayTime = 0;
-            this.moveTime = Utils.rand(80, 200);
-            double tx = this.x;
-            double tz = this.z;
-            int attempts = 0;
-            boolean inWater = true;
-            boolean foundLoadedColumn = false;
-            while (attempts++ < 10 && inWater) {
-                int wanderX = Utils.rand(4, 10);
-                int wanderZ = Utils.rand(4, 10);
-                double candidateX = this.x + (Utils.rand() ? wanderX : -wanderX);
-                double candidateZ = this.z + (Utils.rand() ? wanderZ : -wanderZ);
-                int txFloor = NukkitMath.floorDouble(candidateX);
-                int tzFloor = NukkitMath.floorDouble(candidateZ);
-                FullChunk candidateChunk = level.getChunkIfLoaded(txFloor >> 4, tzFloor >> 4);
-                if (candidateChunk == null) {
-                    continue;
-                }
-                tx = candidateX;
-                tz = candidateZ;
-                foundLoadedColumn = true;
-                int surfaceY = candidateChunk.getHighestBlockAt(txFloor & 15, tzFloor & 15);
-                inWater = Block.isWater(level.getBlockIdAt(candidateChunk, txFloor, surfaceY, tzFloor));
-            }
-            if (!foundLoadedColumn) {
-                // Retry on the next active tick instead of loading disk chunks for a random target.
-                this.target = null;
-                this.moveTime = 0;
-                return;
-            }
-            this.target = new Vector3(tx, this.y + Utils.rand(-20.0, 20.0) / 10, tz);
-        }
-    }
-
-    private void acquireTarget() {
-        Level level = this.getLevel();
-        // Preserve clone/grow overrides and boxes retained by custom queries.
-        if (this.boundingBox.getClass() != SimpleAxisAlignedBB.class || !EntityRanges.hasNativeNearbyQuery(level)) {
-            this.acquireFromEntities(level, EntityRanges.createTargetSearchBox(this));
+        if (search && this.followParent()) {
             return;
         }
-        if (this.targetSearchBox == null) {
-            this.targetSearchBox = new SimpleAxisAlignedBB(0, 0, 0, 0, 0, 0);
-        }
-        AxisAlignedBB searchBox = EntityRanges.updateTargetSearchBox(this, this.targetSearchBox);
-        Level.NearbyPlayerTargets nearby = EntityRanges.targetsOnlyPlayersWhenNotInLove(this)
-                ? level.getNearbyPlayerTargets(searchBox, this) : null;
-        if (nearby != null) {
-            List<Player> players = nearby.players();
-            for (int i = 0; i < players.size(); i++) {
-                this.considerTarget(players.get(i));
-            }
-        } else {
-            this.acquireFromEntities(level, searchBox);
-        }
+        this.wander();
     }
 
-    private void acquireFromEntities(Level level, AxisAlignedBB box) {
-        for (Entity entity : level.getNearbyEntities(box, this, false, true)) {
-            this.considerTarget(entity);
-        }
-    }
-
-    private void considerTarget(Entity entity) {
-        if (entity == this || !(entity instanceof EntityCreature creature) || entity.closed || !this.canTarget(entity)) {
-            return;
-        }
-        if (creature instanceof BaseEntity baseEntity && baseEntity.isFriendly() == this.isFriendly() && !this.isInLove()) {
-            return;
-        }
-        double distance = this.distanceSquared(creature);
-        if (!this.targetOption(creature, distance)) {
-            return;
-        }
-        this.stayTime = 0;
-        this.moveTime = 0;
-        this.followTarget = creature;
-        if (this.route == null && this.passengers.isEmpty()) {
-            this.target = creature;
-        }
-    }
-
-    private boolean isSolidBlockAt(Level level, int id, int x, int y, int z) {
-        int state = Block.solidState(id);
-        if (state >= 0) {
-            return state == 1;
-        }
-        return level.getBlock(x, y, z).isSolid();
-    }
-
-    private boolean isPassableBlockAt(Level level, int id, int x, int y, int z) {
-        int state = Block.passableState(id);
-        if (state >= 0) {
-            return state == 1;
-        }
-        return level.getBlock(x, y, z).canPassThrough();
-    }
-
-    protected boolean checkJump(double dx, double dz) {
-        if (this.motionY == this.getGravity() * 2) {
-            return this.canSwimIn(level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) this.y, NukkitMath.floorDouble(this.z)));
-        } else {
-            if (this.canSwimIn(level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) (this.y + 0.8), NukkitMath.floorDouble(this.z)))) {
-                if (!(this.isDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse) || this.target == null) {
-                    this.motionY = this.getGravity() * 2;
-                }
+    private boolean hasPlayerPassenger() {
+        for (int i = 0; i < this.passengers.size(); i++) {
+            if (this.passengers.get(i) instanceof Player) {
                 return true;
             }
         }
-
-        if (!this.onGround || this.stayTime > 0 || (dx == 0 && dz == 0)) {
-            return false;
-        }
-
-        Level level = this.level;
-        int thatX = NukkitMath.floorDouble(this.x + dx);
-        int thatY = (int) this.y;
-        int thatZ = NukkitMath.floorDouble(this.z + dz);
-        BlockFace face = this.getHorizontalFacing();
-        int blockX = thatX + face.getXOffset();
-        int blockY = thatY;
-        int blockZ = thatZ + face.getZOffset();
-        int blockId = this.getBuiltinBlockIdAt(blockX, blockY, blockZ, 0);
-        int downId = this.getBuiltinBlockIdAt(blockX, blockY - 1, blockZ, 0);
-        int downDownId = this.getBuiltinBlockIdAt(blockX, blockY - 2, blockZ, 0);
-        int upId = this.getBuiltinBlockIdAt(blockX, blockY + 1, blockZ, 0);
-        int thatUpId = this.getBuiltinBlockIdAt(thatX, thatY + 2, thatZ, 0);
-        // Fall back as a group: custom blocks may override neighbour reads.
-        if (blockId < 0 || downId < 0 || downDownId < 0 || upId < 0 || thatUpId < 0
-                || this.getBuiltinBlockIdAt(thatX, thatY, thatZ, 0) < 0) {
-            return this.checkJumpUsingBlocks(thatX, thatY, thatZ, face);
-        }
-
-        if (this.followTarget == null && this.passengers.isEmpty()
-                && !this.isSolidBlockAt(level, downId, blockX, blockY - 1, blockZ)
-                && !this.isSolidBlockAt(level, blockId, blockX, blockY, blockZ)
-                && !this.isSolidBlockAt(level, downDownId, blockX, blockY - 2, blockZ)) {
-            // "hack": try to make mobs not to be so suicidal
-            this.stayTime = 10;
-            return false;
-        }
-
-        if (!this.isPassableBlockAt(level, blockId, blockX, blockY, blockZ)
-                && !Block.isFlowableId(blockId) && blockId != BlockID.SOUL_SAND
-                && this.isPassableBlockAt(level, upId, blockX, blockY + 1, blockZ)
-                && this.isPassableBlockAt(level, thatUpId, thatX, thatY + 2, thatZ)) {
-            return this.jumpOver(level.getBlock(blockX, blockY, blockZ));
-        }
         return false;
     }
 
-    private boolean checkJumpUsingBlocks(int x, int y, int z, BlockFace face) {
-        Block that = this.getLevel().getBlock(new Vector3(x, y, z));
-        Block block = that.getSide(face);
-        Block down;
-        if (this.followTarget == null && this.passengers.isEmpty()
-                && !(down = block.down()).isSolid() && !block.isSolid() && !down.down().isSolid()) {
-            this.stayTime = 10;
+    private boolean keepsFollowing() {
+        if (!(this.followTarget instanceof EntityCreature creature) || creature.closed || !creature.isAlive()
+                || !creature.canBeFollowed() || this.target == null && !(this.route instanceof WalkerRouteFinder)) {
             return false;
         }
-        if (!block.canPassThrough() && !(block instanceof BlockFlowable)
-                && block.getId() != BlockID.SOUL_SAND && block.up().canPassThrough() && that.up(2).canPassThrough()) {
-            return this.jumpOver(block);
-        }
-        return false;
+        return this.targetOption(creature, this.followDistance(creature)) && this.remembers(creature);
     }
 
-    private boolean jumpOver(Block block) {
-        if (block instanceof BlockFence || block instanceof BlockFenceGate) {
-            this.motionY = this.getGravity();
-        } else if (this.motionY <= this.getGravity() * 4 || block instanceof BlockStairs) {
-            this.motionY = this.getGravity() * 4;
-        } else if (this.motionY <= this.getGravity() * 8) {
-            this.motionY = this.getGravity() * 8;
-        } else {
-            this.motionY += this.getGravity() * 0.25;
+    @Override
+    protected void runAwayFrom(Entity danger, float pace) {
+        this.pace = pace;
+        this.stayTime = 0;
+        if (this.target != null && !(this.target instanceof Entity) && this.moveTime > 0 && (danger == null
+                || this.target.distanceSquared(danger) > this.distanceSquared(danger))) {
+            return;
         }
+        double angle = danger == null ? Utils.rand(-Math.PI, Math.PI)
+                : FastMath.atan2(this.z - danger.z, this.x - danger.x) + Utils.rand(-0.8, 0.8);
+        double distance = Utils.rand(ESCAPE_DISTANCE * 0.6, ESCAPE_DISTANCE);
+        this.target = new Vector3(this.x + FastMath.cos(angle) * distance, this.y, this.z + FastMath.sin(angle) * distance);
+        this.moveTime = 60;
+    }
+
+    /** 幼崽跟着最近的成年同类。 A baby stays close to the nearest adult of its kind. */
+    private boolean followParent() {
+        if (!this.isBaby() || !(this instanceof EntityAnimal)) {
+            return false;
+        }
+        Entity parent = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(8, 4, 8), this, false)) {
+            if (entity.getNetworkId() == this.getNetworkId() && entity instanceof BaseEntity adult && !adult.isBaby()
+                    && adult.isAlive() && this.distanceSquared(adult) < nearest) {
+                parent = adult;
+                nearest = this.distanceSquared(adult);
+            }
+        }
+        if (parent == null || nearest <= PARENT_DISTANCE_SQUARED) {
+            return false;
+        }
+        if (!(this.target != null && this.target.distanceSquared(parent) < PARENT_DISTANCE_SQUARED && this.moveTime > 0)) {
+            this.target = new Vector3(parent.x, parent.y, parent.z);
+            this.moveTime = 100;
+        }
+        this.stayTime = 0;
+        this.pace = MobTraits.of(this).parent();
         return true;
     }
 
+    private void wander() {
+        if (this.getSpeed() <= 0) {
+            return;
+        }
+        if (this.target != null ? this.moveTime > 0 : this.stayTime > 0
+                && !this.canSwimIn(this.blockIdAt(NukkitMath.floorDouble(this.y)))) {
+            return;
+        }
+        if (this.target != null) {
+            this.rest();
+            return;
+        }
+        this.pace = MobTraits.of(this).stroll();
+        this.moveTime = Utils.rand(200, 300);
+        this.target = new Vector3(this.x + Utils.rand(-WANDER_DISTANCE, WANDER_DISTANCE), this.y,
+                this.z + Utils.rand(-WANDER_DISTANCE, WANDER_DISTANCE));
+    }
+
+    /** 到达后歇一会儿。 Stands around for a while after a stroll. */
+    private void rest() {
+        this.target = null;
+        this.moveTime = 0;
+        this.stayTime = this.getRestTime();
+    }
+
+    /** 两次闲逛之间休息的刻数。 Ticks to rest between two strolls. */
+    protected int getRestTime() {
+        return Utils.rand(40, 200);
+    }
+
+    private boolean isFollowing() {
+        return this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive()
+                && this.followTarget.canBeFollowed();
+    }
+
+    /** 与目标保持的距离。 Distance to keep from the target. */
+    protected double stoppingDistance(Entity goal) {
+        double touching = this.getWidth() / 2 + 0.3;
+        if (goal instanceof Player && this instanceof EntityAnimal) {
+            return touching + 1.2;
+        }
+        int multiplier = this.nearbyDistanceMultiplier();
+        // 远程生物看不到目标时会继续靠近。 Ranged mobs keep approaching while the target is out of sight.
+        return multiplier <= 1 || !this.isInSight() ? touching : touching * multiplier;
+    }
+
+    /** 决定本刻的水平移动。 Sets the horizontal motion of this tick. */
     private void steer(int blockId, Block block, boolean inWater) {
         if (isLookupForTarget()) {
             checkTarget();
         }
-        boolean following = followTarget != null && !followTarget.closed && followTarget.isAlive()
-                && followTarget.canBeFollowed();
-        double stop = getWidth() / 2 + 0.3;
-        boolean nearEnemy = following && distance(followTarget) <= stop * nearbyDistanceMultiplier();
-        Vector3 point = target;
-        if (route != null && route.getClass() == WalkerRouteFinder.class) {
-            Vector3 goal = following ? followTarget : target instanceof Entity ? target : null;
-            Vector3 waypoint = ((WalkerRouteFinder) route).waypoint(nearEnemy ? null : goal);
-            if (waypoint != null) {
-                point = waypoint;
-            } else if (goal != null || route.getDestination() != null) {
-                point = inWater || nearEnemy ? goal : this;
+        boolean following = isFollowing();
+        Vector3 goal = following ? followTarget : target;
+        if (goal == null || getSpeed() <= 0) {
+            if (!hasPlayerPassenger()) {
+                stop(inWater);
             }
+            return;
         }
-        if (point == null) {
+        boolean near = goal instanceof EntityLiving && distance((Entity) goal) <= stoppingDistance((Entity) goal);
+        Vector3 point = goal;
+        if (route != null && route.getClass() == WalkerRouteFinder.class) {
+            point = nextPoint((WalkerRouteFinder) route, near ? null : goal, inWater);
+        }
+        if (point == null || near || stayTime > 0 && !inWater || riding != null) {
+            stop(inWater);
             return;
         }
         double dx = point.x - x, dz = point.z - z;
-        double diff = Math.abs(dx) + Math.abs(dz);
-        // 中间节点的到达半径不受远程攻击距离影响。
-        // Only live targets use the ranged combat stopping distance.
-        boolean nearPoint = distance(point) <= stop * (point instanceof EntityLiving ? nearbyDistanceMultiplier() : 1);
-        if (riding != null || diff <= 0.001 || !inWater && (stayTime > 0 || nearPoint || nearEnemy)) {
-            if (!isInsideOfWater()) {
-                motionX = 0;
-                motionZ = 0;
-            }
-        } else if (blockId == BlockID.WATER) {
+        double distance = Math.sqrt(dx * dx + dz * dz);
+        if (distance <= (goal instanceof Entity ? 0.05 : getWidth() / 2 + 0.1) && point == goal) {
+            stop(inWater);
+            return;
+        }
+        if (blockId == BlockID.WATER) {
             BlockWater water = (BlockWater) (block != null ? block : level.getBlock(chunk, getFloorX(), getFloorY(), getFloorZ(), false));
             Vector3 flow = water.getFlowVector();
             motionX = flow.getX() * FLOW_MULTIPLIER;
             motionZ = flow.getZ() * FLOW_MULTIPLIER;
-        } else {
-            double speed = getSpeed() * moveMultiplier * (inWater ? 0.05 : 0.15);
-            motionX = speed * (dx / diff);
-            motionZ = speed * (dz / diff);
-            if (inWater) {
-                swimTowardsTarget(diff);
-            }
+            return;
         }
-        if (noRotateTicks <= 0 && (passengers.isEmpty() || this instanceof EntityLlama || this instanceof EntityPig)
-                && stayTime <= 0 && diff > 0.001) {
-            if (following) {
-                lookAt(followTarget);
-            }
-            turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(dx / diff, dz / diff)));
+        double speed = getSpeed() * moveMultiplier * (following ? followPace() : pace)
+                * (inWater ? WATER_STEP : GROUND_STEP);
+        if (noRotateTicks <= 0 && !hasPlayerPassenger()) {
+            double yaw = FastMath.toDegrees(-FastMath.atan2(dx, dz));
+            turnTowards(yaw);
+            // 先转身再走，不会倒着或横着滑行。 Turn first instead of sliding sideways or backwards.
+            speed *= Math.max(0, FastMath.cos(FastMath.toRadians(yaw - this.yaw)));
+        }
+        speed = Math.min(speed, distance);
+        motionX = speed * dx / Math.max(distance, 0.001);
+        motionZ = speed * dz / Math.max(distance, 0.001);
+    }
+
+    private Vector3 nextPoint(WalkerRouteFinder walker, Vector3 goal, boolean inWater) {
+        if (goal == null || goal instanceof Entity) {
+            Vector3 waypoint = walker.waypoint(goal);
+            // 水中或会爬墙时，没有路线也直接前进。 Swimmers and climbers go straight ahead without a route.
+            return waypoint == null && (inWater || MobTraits.of(this).climbs()) ? goal : waypoint;
+        }
+        Vector3 waypoint = walker.roam(goal);
+        if (walker.hasEnded()) {
+            this.moveTime = 0;
+        }
+        return waypoint;
+    }
+
+    private float followPace() {
+        MobTraits traits = MobTraits.of(this);
+        if (this instanceof EntityMob) {
+            return traits.chase();
+        }
+        return this.isInLove() ? 1 : traits.tempt();
+    }
+
+    private void stop(boolean inWater) {
+        if (!inWater) {
+            motionX = 0;
+            motionZ = 0;
+        } else {
+            motionX *= 0.8;
+            motionZ *= 0.8;
         }
     }
 
-    private void swimTowardsTarget(double diff) {
-        if (!(this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse)) {
-            level.addParticle(new BubbleParticle(add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
-        } else if (followTarget != null) {
-            double dy = followTarget.y - y;
-            motionY = getSpeed() * moveMultiplier * 0.05 * (dy / (diff + Math.abs(dy)));
+    /**
+     * 在水中上浮，或跳上挡路的方块。
+     * <p>
+     * Floats in water, or jumps onto the block in the way.
+     *
+     * @return 本刻的竖直速度已经确定 whether the vertical motion of this tick is settled
+     */
+    protected boolean checkJump(double dx, double dz) {
+        int feet = NukkitMath.floorDouble(this.y);
+        if (MobTraits.of(this).floats() && this.canSwimIn(this.blockIdAt(feet))) {
+            boolean deep = this.canSwimIn(this.blockIdAt(feet + 1));
+            double depth = deep ? 1 : feet + 0.89 - this.y;
+            this.motionY = Math.max(-0.05, Math.min(0.12, (depth - FLOAT_DEPTH) * 0.3));
+            if (this.isCollidedHorizontally && (dx != 0 || dz != 0) && !deep) {
+                this.motionY = this.getGravity() * JUMP_GRAVITY; // 爬上岸 climb out
+            }
+            return true;
+        }
+        if (this instanceof EntityDrowned && this.isFollowing() && this.canSwimIn(this.blockIdAt(feet))) {
+            this.motionY = this.getSpeed() * WATER_STEP * Math.max(-1, Math.min(1, this.followTarget.y - this.y));
+            return true;
+        }
+        if (this.stayTime > 0 || !this.isCollidedHorizontally || dx == 0 && dz == 0) {
+            return false;
+        }
+        if (this.onGround && this.canJumpForward(dx, dz)) {
+            this.motionY = this.getGravity() * JUMP_GRAVITY;
+            return true;
+        }
+        if (MobTraits.of(this).climbs()) {
+            this.motionY = CLIMBING_SPEED;
+            return true;
+        }
+        return false;
+    }
+
+    /** 水平移动的倍率。 Multiplier of the horizontal motion. */
+    protected double getStride(boolean jumping) {
+        return this.followTarget == null && this.target == null && this.hasPlayerPassenger() ? RIDDEN_STEP : 1;
+    }
+
+    /**
+     * 扑向目标。
+     * <p>
+     * Leaps at the target.
+     */
+    protected void leapAt(Entity prey) {
+        double dx = prey.x - this.x, dz = prey.z - this.z;
+        double distance = Math.sqrt(dx * dx + dz * dz);
+        if (distance < 0.1) {
+            return;
+        }
+        this.leaping = true;
+        this.onGround = false;
+        this.motionX = dx / distance * LEAP_SPEED;
+        this.motionY = LEAP_SPEED;
+        this.motionZ = dz / distance * LEAP_SPEED;
+    }
+
+    /** 距离合适时偶尔扑过去。 Leaps now and then from the right distance. */
+    protected void leapNow(Entity prey) {
+        double distance = this.distanceSquared(prey);
+        if (this.onGround && distance >= 4 && distance <= 16 && Utils.rand(1, 5) == 1) {
+            this.leapAt(prey);
         }
     }
 
-    private void applyGravity(boolean inWater) {
-        if (this.onGround && !inWater) {
-            this.motionY = 0;
-        } else if (this.motionY > -this.getGravity() * 4) {
-            int headX = NukkitMath.floorDouble(this.x);
-            int headY = (int) (this.y + 0.8);
-            int headZ = NukkitMath.floorDouble(this.z);
-            int headId = this.getBuiltinBlockIdAt(headX, headY, headZ, 0);
-            boolean headLiquid = headId < 0 ? level.getBlock(headX, headY, headZ) instanceof BlockLiquid
-                    : headId == BlockID.WATER || headId == BlockID.STILL_WATER
-                    || headId == BlockID.LAVA || headId == BlockID.STILL_LAVA;
-            if (!headLiquid) {
-                this.motionY -= this.getGravity();
-            }
-        } else {
-            if ((this instanceof EntityDrowned || this instanceof EntityIronGolem || this instanceof EntitySkeletonHorse) && inWater && this.motionY < 0) {
-                this.motionY = this.getGravity() * -0.3;
-                this.stayTime = 40;
-            } else {
-                this.motionY -= this.getGravity();
-            }
+    private int blockIdAt(int y) {
+        return this.level.getBlockIdAt(this.chunk, NukkitMath.floorDouble(this.x), y, NukkitMath.floorDouble(this.z));
+    }
+
+    /** 前方的障碍跳得上去，且上面有足够的空间。 The obstacle ahead is low enough and there is room above it. */
+    private boolean canJumpForward(double dx, double dz) {
+        double reach = 0.2 / Math.sqrt(dx * dx + dz * dz);
+        AxisAlignedBB ahead = this.boundingBox.getOffsetBoundingBox(dx * reach, 0, dz * reach);
+        double top = this.y;
+        for (AxisAlignedBB box : CollisionHelper.getCollisionCubes(this.level, this, ahead, false)) {
+            top = Math.max(top, box.getMaxY());
         }
+        double rise = top - this.y;
+        if (rise <= 0 || rise > JUMP_HEIGHT) {
+            return false;
+        }
+        AxisAlignedBB above = this.boundingBox.addCoord(dx * reach, 0, dz * reach);
+        above.offset(0, rise + 0.001, 0);
+        return !CollisionHelper.hasCollisionBlocks(this.level, this, above, true);
     }
 
     private void moveKnockback() {
@@ -367,46 +422,45 @@ public abstract class EntityWalking extends BaseEntity {
             levelBlockId = levelBlock.getId();
         }
         boolean inWater = levelBlockId == BlockID.WATER || levelBlockId == BlockID.STILL_WATER;
-        int downId = this.getBuiltinBlockIdAt(fx, fy - 1, fz, 0);
-        Block down = null;
-        if (downId < 0) {
-            down = level.getBlock(chunk, fx, fy - 1, fz, false);
-            downId = down.getId();
-        }
-        if (inWater && (downId == 0 || downId == 8 || downId == 9 || downId == BlockID.LAVA || downId == BlockID.STILL_LAVA || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN)) {
-            onGround = false;
-        }
-        if (downId == 0 || downId == BlockID.SIGN_POST || downId == BlockID.WALL_SIGN) {
-            onGround = false;
-        }
 
-        if (this.getServer().getMobAiEnabled()) {
+        if (this.leaping && (this.onGround || inWater)) {
+            this.leaping = false;
+        }
+        if (this.getServer().getMobAiEnabled() && !this.leaping) {
             this.steer(levelBlockId, levelBlock, inWater);
+            if (this.followTarget != this.knownTarget) {
+                this.knownTarget = this.followTarget;
+                this.onTargetChanged(this.followTarget);
+            }
         }
 
-        boolean isJump = this.checkJump(motionX, motionZ);
-        if (this.stayTime > 0 && !inWater) {
+        if (this.stayTime > 0) {
             this.stayTime -= tickDiff;
-            this.move(0, this.motionY, 0);
-        } else {
-            if (this.onGround) {
-                if (down == null) {
-                    down = level.getBlock(chunk, fx, fy - 1, fz, false);
-                }
-                double friction = (1 - this.getDrag()) * down.getFrictionFactor();
-                this.motionX *= friction;
-                this.motionZ *= friction;
-            }
-            double expectedX = x + motionX, expectedZ = z + motionZ;
-            this.move(this.motionX, this.motionY, this.motionZ);
-            if ((expectedX != x || expectedZ != z) && !isJump) {
-                this.moveTime -= 90;
-            }
         }
+        boolean moves = this.motionX != 0 || this.motionZ != 0;
 
-        if (!isJump) {
-            this.applyGravity(inWater);
+        if (!moves && this.onGround && !this.hasGround(fx, fy - 1, fz)) {
+            this.onGround = false;
         }
+        boolean settled = this.leaping || this.checkJump(this.motionX, this.motionZ);
+        if (!settled && this.onGround) {
+            // 走动时贴着地面，站着不动时无需检测碰撞。
+            // Press against the ground while walking, a standing mob needs no collision checks.
+            this.motionY = moves ? -this.getGravity() : 0;
+        }
+        double stride = this.leaping ? 1 : this.getStride(settled);
+        this.move(this.motionX * stride, this.motionY, this.motionZ * stride);
+        if (this.leaping) {
+            this.motionX *= 0.91;
+            this.motionZ *= 0.91;
+        }
+        if (moves && this.isCollidedHorizontally && !settled) {
+            this.moveTime -= 10;
+        }
+        if (!this.onGround && !(settled && inWater)) {
+            this.fall(inWater);
+        }
+        this.updateGaze(moves);
         this.updateMovement();
 
         if (this.route != null && this.route.getClass() != WalkerRouteFinder.class && !this.route.isSearching()) {
@@ -418,5 +472,22 @@ public abstract class EntityWalking extends BaseEntity {
             }
         }
         return this.followTarget != null ? this.followTarget : this.target;
+    }
+
+    private boolean hasGround(int x, int y, int z) {
+        int id = this.getBuiltinBlockIdAt(x, y, z, 0);
+        if (id < 0) {
+            id = this.level.getBlock(this.chunk, x, y, z, false).getId();
+        }
+        return Block.passableState(id) != 1;
+    }
+
+    private void fall(boolean inWater) {
+        if (inWater) {
+            // 不会漂浮的生物慢慢沉到水底。 Mobs that cannot float slowly sink to the bottom.
+            this.motionY = Math.max(this.motionY - this.getGravity() * 0.25, -this.getGravity());
+        } else {
+            this.motionY -= this.getGravity();
+        }
     }
 }

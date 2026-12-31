@@ -1,210 +1,69 @@
 package cn.nukkit.entity;
 
-import cn.nukkit.block.Block;
 import cn.nukkit.level.format.FullChunk;
-import cn.nukkit.level.particle.BubbleParticle;
-import cn.nukkit.math.NukkitMath;
-import cn.nukkit.math.Vector2;
-import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
-import cn.nukkit.utils.Utils;
-import org.apache.commons.math3.util.FastMath;
 
-public abstract class EntityJumping extends BaseEntity {
+/**
+ * 跳跃前进的实体，只在空中移动。
+ * <p>
+ * Entities that move in hops. They stand still between two hops and only travel through the air.
+ */
+public abstract class EntityJumping extends EntityWalking {
+
+    private int hopDelay;
+    /** 空中的速度倍率，弥补停在地上的时间。 Pace in the air that makes up for the time on the ground. */
+    private double airPace = 1;
 
     public EntityJumping(FullChunk chunk, CompoundTag nbt) {
         super(chunk, nbt);
     }
 
-    protected void checkTarget() {
-        if (this.isKnockback()) {
-            return;
-        }
-
-        if (this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive() && this.followTarget.canBeFollowed()) {
-            return;
-        }
-
-        Vector3 target = this.target;
-        if (target instanceof EntityCreature creature &&
-                !creature.closed &&
-                creature.isAlive() &&
-                creature.canBeFollowed() &&
-                this.targetOption(creature, this.distanceSquared(target))) {
-            return;
-        }
-
-        if (this.shouldRunTargetCheck()) {
-            for (Entity entity : this.getLevel().getNearbyEntities(EntityRanges.createTargetSearchBox(this), this, false, true)) {
-                if (entity == this || !(entity instanceof EntityCreature creature) || entity.closed || !this.canTarget(entity)) {
-                    continue;
-                }
-
-                if (creature instanceof BaseEntity base && base.isFriendly() == this.isFriendly()) {
-                    continue;
-                }
-
-                double distance = this.distanceSquared(creature);
-                if (!this.targetOption(creature, distance)) {
-                    continue;
-                }
-
-                this.stayTime = 0;
-                this.moveTime = 0;
-                this.target = creature;
-            }
-        }
-
-        if (this.target instanceof EntityCreature &&
-                !((EntityCreature) this.target).closed &&
-                ((EntityCreature) this.target).isAlive() &&
-                this.targetOption((EntityCreature) this.target, this.distanceSquared(this.target))) {
-            return;
-        }
-
-        if (this.target instanceof EntityCreature && !((EntityCreature) this.target).closed && ((EntityCreature) this.target).isAlive() && this.targetOption((EntityCreature) this.target, this.distanceSquared(this.target))) {
-            return;
-        }
-
-        int x, z;
-        if (this.stayTime > 0) {
-            // Rest means rest; a new wander target is picked only after it ends.
-            return;
-        } else if (Utils.rand(1, 100) == 1) {
-            x = Utils.rand(10, 30);
-            z = Utils.rand(10, 30);
-            this.stayTime = Utils.rand(100, 200);
-            this.target = this.add(Utils.rand() ? x : -x, Utils.rand(-20.0, 20.0) / 10, Utils.rand() ? z : -z);
-        } else if (this.moveTime <= 0 || this.target == null) {
-            x = Utils.rand(20, 100);
-            z = Utils.rand(20, 100);
-            this.stayTime = 0;
-            this.moveTime = Utils.rand(100, 200);
-            this.target = this.add(Utils.rand() ? x : -x, 0, Utils.rand() ? z : -z);
-        }
+    /** 两次跳跃之间的刻数。 Ticks on the ground between two hops. */
+    protected int getHopDelay() {
+        return 8;
     }
 
-    protected boolean checkJump() {
-        if (this.motionY == this.getGravity() * 2) {
-            return this.canSwimIn(level.getBlockIdAt(NukkitMath.floorDouble(this.x), (int) this.y, NukkitMath.floorDouble(this.z)));
-        } else {
-            if (this.canSwimIn(level.getBlockIdAt(NukkitMath.floorDouble(this.x), (int) (this.y + 0.8), NukkitMath.floorDouble(this.z)))) {
-                this.motionY = this.getGravity() * 2;
-                return true;
-            }
-        }
-
-        if (!this.onGround) {
-            return false;
-        }
-
-        if (this.motionX > 0 || this.motionZ > 0) {
-            if (this.motionY <= (this.getGravity() * 5)) {
-                this.motionY = this.getGravity() * 5;
-            } else {
-                this.motionY += this.getGravity() * 0.25;
-            }
-        }
-
-        return false;
+    /** 跳跃力度，以重力为单位。 Strength of a hop in multiples of the gravity. */
+    protected double getHopStrength() {
+        return 3;
     }
 
     @Override
-    public Vector3 updateMove(int tickDiff) {
-        if (!this.isInTickingRange()) {
-            return null;
+    protected boolean checkJump(double dx, double dz) {
+        return this.checkJump();
+    }
+
+    /**
+     * 决定本刻是否起跳。
+     * <p>
+     * Decides whether to hop in this tick.
+     *
+     * @return 本刻的竖直速度已经确定 whether the vertical motion of this tick is settled
+     */
+    protected boolean checkJump() {
+        double dx = this.motionX, dz = this.motionZ;
+        if (super.checkJump(dx, dz)) {
+            return true;
         }
-
-        if (this.isMovement() && !isImmobile()) {
-            if (this.isKnockback()) {
-                this.move(this.motionX, this.motionY, this.motionZ);
-                this.motionY -= this.getGravity();
-                this.updateMovement();
-                return null;
-            }
-
-            if (this.getServer().getMobAiEnabled()) {
-                if (this.followTarget != null && !this.followTarget.closed && this.followTarget.isAlive() && this.followTarget.canBeFollowed()) {
-                    double x = this.followTarget.x - this.x;
-                    double z = this.followTarget.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    if (diff == 0 ||this.stayTime > 0 || this.distance(this.followTarget) <= (this.getWidth() / 2 + 0.05)) {
-                        this.motionX = 0;
-                        this.motionZ = 0;
-                    } else {
-                        if (this.isInsideOfWater()) {
-                            this.motionX = this.getSpeed() * 0.05 * (x / diff);
-                            this.motionZ = this.getSpeed() * 0.05 * (z / diff);
-                            this.level.addParticle(new BubbleParticle(this.add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
-                        } else {
-                            this.motionX = this.getSpeed() * 0.1 * (x / diff);
-                            this.motionZ = this.getSpeed() * 0.1 * (z / diff);
-                        }
-                    }
-                    if (this.stayTime <= 0 && diff != 0) {
-                        this.turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(x / diff, z / diff)));
-                    }
-                    return this.followTarget;
-                }
-
-                Vector3 before = this.target;
-                this.checkTarget();
-                if (this.target instanceof EntityCreature || before != this.target) {
-                    double x = this.target.x - this.x;
-                    double z = this.target.z - this.z;
-
-                    double diff = Math.abs(x) + Math.abs(z);
-                    if (diff == 0 || this.stayTime > 0 || (this.distance(this.target) <= (this.getWidth() / 2 + 0.05) * nearbyDistanceMultiplier() && !this.isInsideOfWater())) {
-                        this.motionX = 0;
-                        this.motionZ = 0;
-                    } else {
-                        if (this.isInsideOfWater()) {
-                            this.motionX = this.getSpeed() * 0.05 * (x / diff);
-                            this.motionZ = this.getSpeed() * 0.05 * (z / diff);
-                            this.level.addParticle(new BubbleParticle(this.add(Utils.rand(-2.0, 2.0), Utils.rand(-0.5, 0), Utils.rand(-2.0, 2.0))));
-                        } else {
-                            this.motionX = this.getSpeed() * 0.15 * (x / diff);
-                            this.motionZ = this.getSpeed() * 0.15 * (z / diff);
-                        }
-                    }
-                    if (this.stayTime <= 0 && diff != 0) {
-                        this.turnBodyTowards(FastMath.toDegrees(-FastMath.atan2(x / diff, z / diff)));
-                    }
-                }
-            }
-
-            double dx = this.motionX;
-            double dz = this.motionZ;
-            boolean isJump = this.checkJump();
-            if (this.stayTime > 0) {
-                this.stayTime -= tickDiff;
-                this.move(0, this.motionY, 0);
-            } else {
-                Vector2 be = new Vector2(this.x + dx, this.z + dz);
-                this.move(dx, this.motionY, dz);
-                Vector2 af = new Vector2(this.x, this.z);
-
-                if ((be.x != af.x || be.y != af.y) && !isJump) {
-                    this.moveTime -= 90;
-                }
-            }
-
-            if (!isJump) {
-                if (this.onGround) {
-                    this.motionY = 0;
-                } else if (this.motionY > -this.getGravity() * 4) {
-                    int b = this.level.getBlockIdAt(chunk, NukkitMath.floorDouble(this.x), (int) (this.y + 0.8), NukkitMath.floorDouble(this.z));
-                    if (b != Block.WATER && b != Block.STILL_WATER && b != Block.LAVA && b != Block.STILL_LAVA) {
-                        this.motionY -= this.getGravity();
-                    }
-                } else {
-                    this.motionY -= this.getGravity();
-                }
-            }
-            this.updateMovement();
-            return this.target;
+        if (!this.onGround || dx == 0 && dz == 0) {
+            return false;
         }
-        return null;
+        if (this.hopDelay > 0) {
+            this.hopDelay--;
+            return false;
+        }
+        this.hopDelay = this.getHopDelay();
+        double airTime = 2 * this.getHopStrength() + 1;
+        this.airPace = Math.min(3, (airTime + this.hopDelay) / airTime);
+        this.motionY = this.getGravity() * this.getHopStrength();
+        return true;
+    }
+
+    @Override
+    protected double getStride(boolean jumping) {
+        if (this.canSwimIn(this.level.getBlockIdAt(this.chunk, this.getFloorX(), this.getFloorY(), this.getFloorZ()))) {
+            return 1;
+        }
+        return this.onGround && !jumping ? 0 : this.airPace;
     }
 }

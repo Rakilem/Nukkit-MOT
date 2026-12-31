@@ -2401,6 +2401,10 @@ public abstract class Entity extends Location implements Metadatable {
 
         double diffPosition = (this.x - this.lastX) * (this.x - this.lastX) + (this.y - this.lastY) * (this.y - this.lastY) + (this.z - this.lastZ) * (this.z - this.lastZ);
         double diffRotation = (this.yaw - this.lastYaw) * (this.yaw - this.lastYaw) + (this.pitch - this.lastPitch) * (this.pitch - this.lastPitch);
+        if (!(this instanceof Player)) {
+            // 生物可以只转动头部。 A mob can turn just its head.
+            diffRotation += (this.headYaw - this.lastHeadYaw) * (this.headYaw - this.lastHeadYaw);
+        }
 
         double diffMotion = (this.motionX - this.lastMotionX) * (this.motionX - this.lastMotionX) + (this.motionY - this.lastMotionY) * (this.motionY - this.lastMotionY) + (this.motionZ - this.lastMotionZ) * (this.motionZ - this.lastMotionZ);
 

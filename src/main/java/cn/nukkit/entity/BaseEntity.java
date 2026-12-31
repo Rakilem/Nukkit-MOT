@@ -11,16 +11,23 @@ import cn.nukkit.entity.mob.EntityRavager;
 import cn.nukkit.entity.mob.EntityWolf;
 import cn.nukkit.entity.passive.EntityAnimal;
 import cn.nukkit.entity.passive.EntityCow;
+import cn.nukkit.entity.projectile.EntityArrow;
 import cn.nukkit.entity.projectile.EntityProjectile;
 import cn.nukkit.event.entity.EntityDamageByEntityEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
+import cn.nukkit.event.entity.EntityShootBowEvent;
+import cn.nukkit.event.entity.ProjectileLaunchEvent;
 import cn.nukkit.inventory.PlayerInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemID;
+import cn.nukkit.level.Level;
+import cn.nukkit.level.LineOfSight;
+import cn.nukkit.level.Location;
 import cn.nukkit.level.PlayerRangeMap;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.particle.HeartParticle;
 import cn.nukkit.math.AxisAlignedBB;
+import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
 import cn.nukkit.nbt.tag.CompoundTag;
 import cn.nukkit.network.protocol.EntityEventPacket;
@@ -32,8 +39,12 @@ import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.math3.util.FastMath;
 
+import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 /**
  * The base class of all entities that have an AI
@@ -94,6 +105,19 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
     private boolean baby;
     private boolean friendly = false;
     private int lastDamageTick;
+    /** 每隔多少刻检查一次视线。 Ticks between two checks of the line of sight. */
+    private static final int SIGHT_INTERVAL = 10;
+    /** {@link TargetFinder} 反复使用的搜索范围。 Reused by every scan of {@link TargetFinder}. */
+    SimpleAxisAlignedBB targetSearchBox;
+    private int lastSeen;
+    private int nextSightCheck;
+    private boolean inSight;
+    /** 躲避天敌到这一刻为止，见 {@link TargetFinder#flee}。 Runs away from an enemy until this age, see TargetFinder.flee. */
+    int fleeingUntil;
+    /** 闲着时看向的玩家，或随意的方向。 A player or some direction to look at while idle. */
+    private Player lookPlayer;
+    private double lookYaw;
+    private int lookTicks;
     @Setter
     @Getter
     private boolean persistent;
@@ -255,11 +279,9 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         this.friendly = bool;
     }
 
+    /** 移动速度，1 约等于每秒 1.76 格。 Movement speed, 1 is about 1.76 blocks per second. */
     public double getSpeed() {
-        if (this.baby) {
-            return 1.2;
-        }
-        return 1;
+        return MobTraits.of(this).speed(this.baby);
     }
 
     public int getAge() {
@@ -275,6 +297,81 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         this.moveTime = 0;
         this.stayTime = 0;
         this.target = null;
+        this.markSeen();
+    }
+
+    /** 刚看到目标。 The target has just been seen. */
+    protected void markSeen() {
+        this.lastSeen = this.age;
+        this.nextSightCheck = this.age + SIGHT_INTERVAL;
+        this.inSight = true;
+    }
+
+    /** 最近一次检查时能否看到目标。 Whether the target was visible at the latest check. */
+    protected boolean isInSight() {
+        return this.inSight;
+    }
+
+    /**
+     * 去了其他世界的目标，或离开视线太久的敌人，都会被忘记。
+     * <p>
+     * A target that went to another level is forgotten, and so is an enemy that stays out of sight for too long.
+     */
+    protected boolean remembers(Entity enemy) {
+        if (enemy.level != this.level) {
+            return false;
+        }
+        if (!(this instanceof EntityMob) || this.isInLove()) {
+            return true;
+        }
+        if (this.age >= this.nextSightCheck || this.age < this.lastSeen) {
+            this.nextSightCheck = this.age + SIGHT_INTERVAL;
+            this.inSight = this.hasLineOfSight(enemy);
+            if (this.inSight) {
+                this.lastSeen = this.age;
+            }
+        }
+        return this.age - this.lastSeen <= MobTraits.of(this).memory();
+    }
+
+    /**
+     * 用于判断是否继续追踪的距离平方：在追踪距离之内都按发现距离计算。
+     * <p>
+     * Squared distance for deciding whether to keep a target. Anything within the follow range counts as noticeable.
+     */
+    protected double followDistance(Entity followed) {
+        double distance = this.distanceSquared(followed);
+        MobTraits traits = MobTraits.of(this);
+        double follow = traits.followRange(), notice = traits.targetRange();
+        return distance <= follow * follow ? Math.min(distance, notice * notice) : distance;
+    }
+
+    /** 正在逃跑。 Whether the mob is running away. */
+    protected boolean isFleeing() {
+        return TargetFinder.isFleeing(this);
+    }
+
+    /** 选择远离危险的去处。 Picks a place away from the danger. */
+    protected void runAwayFrom(Entity danger, float pace) {
+    }
+
+    /** 眼睛离脚底的高度，用于视线、注视与射击。 Height of the eyes above the feet, for its view, its gaze and its shots. */
+    protected double getHeadHeight() {
+        return this.getHeight() * this.getScale() * MobTraits.of(this).eyeLevel();
+    }
+
+    private static Vector3 headOf(Entity entity) {
+        return new Vector3(entity.x, entity.y + (entity instanceof BaseEntity mob ? mob.getHeadHeight() : entity.getEyeHeight()), entity.z);
+    }
+
+    @Override
+    public boolean hasLineOfSight(Entity entity) {
+        return entity.getLevel() == this.level && LineOfSight.isClear(this.level, headOf(this), headOf(entity));
+    }
+
+    /** 最近伤害过它的实体。 The entity that hurt it last. */
+    protected Entity getLastAttacker() {
+        return this.getLastDamageCause() instanceof EntityDamageByEntityEvent event ? event.getDamager() : null;
     }
 
     @Override
@@ -336,13 +433,22 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
     public boolean targetOption(EntityCreature creature, double distance) {
         if (this instanceof EntityMob) {
             if (creature instanceof Player player) {
-                return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && distance <= 100;
+                return !player.closed && player.spawned && player.isAlive() && (player.isSurvival() || player.isAdventure()) && this.notices(player, distance);
             }
-            return creature.isAlive() && !creature.closed && distance <= 100;
+            return creature.isAlive() && !creature.closed && this.notices(creature, distance);
         } else if (this instanceof EntityAnimal && this.isInLove()) {
             return creature instanceof BaseEntity && ((BaseEntity) creature).isInLove() && creature.isAlive() && !creature.closed && creature.getNetworkId() == this.getNetworkId() && distance <= 100;
         }
         return false;
+    }
+
+    /** 是否近到能被发现；潜行的玩家更难被发现。 Near enough to be noticed. Sneaking makes that harder. */
+    protected boolean notices(Entity entity, double distanceSquared) {
+        double range = MobTraits.of(this).targetRange();
+        if (entity instanceof Player player && player.isSneaking() && entity != this.followTarget) {
+            range *= 0.8;
+        }
+        return distanceSquared <= range * range;
     }
 
     @Override
@@ -459,9 +565,69 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
             this.target = null;
             this.stayTime = 0;
             this.lastDamageTick = server.getTick();
+            if (source instanceof EntityDamageByEntityEvent event && event.getDamager() instanceof EntityCreature attacker
+                    && attacker != this && this.canRetaliate(attacker)) {
+                this.setTarget(attacker);
+                this.target = attacker;
+                int alertRange = MobTraits.of(this).alertRange();
+                if (alertRange > 0) {
+                    this.forEachNearby(this.getClass(), alertRange, mate -> mate.setTarget(attacker));
+                }
+            }
         }
 
         return true;
+    }
+
+    /** 被攻击后是否反击。 Whether the mob turns against its attacker. */
+    protected boolean canRetaliate(EntityCreature attacker) {
+        if (!(this instanceof EntityMob) || !attacker.isAlive() || attacker.getNetworkId() == this.getNetworkId()) {
+            return false;
+        }
+        return !(attacker instanceof Player player) || player.isSurvival() || player.isAdventure();
+    }
+
+    /**
+     * 跟随或攻击的对象改变后调用；没有对象时为 null。
+     * <p>
+     * Called after the followed or attacked entity changed, with null when there is none any more.
+     */
+    protected void onTargetChanged(Entity target) {
+    }
+
+    /**
+     * 玩家是否正看着它的头。
+     * <p>
+     * Whether the player looks at its head.
+     *
+     * @param tolerance 允许的偏差，近处更宽松 allowed deviation, more forgiving at close range
+     */
+    protected boolean isWatchedBy(Player player, double tolerance) {
+        double dx = this.x - player.x, dz = this.z - player.z;
+        double dy = this.y + this.getHeadHeight() - player.y - player.getEyeHeight();
+        double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double yaw = FastMath.toRadians(player.yaw), pitch = FastMath.toRadians(player.pitch);
+        double aligned = (-FastMath.sin(yaw) * FastMath.cos(pitch) * dx - FastMath.sin(pitch) * dy
+                + FastMath.cos(yaw) * FastMath.cos(pitch) * dz) / Math.max(0.001, distance);
+        return aligned > 1 - tolerance / Math.max(1, distance) && this.hasLineOfSight(player);
+    }
+
+    /** 是否会躲避该实体。 Whether the mob keeps away from this entity when its kind is feared. */
+    protected boolean fears(Entity entity) {
+        return !(entity instanceof Player player) || player.isSurvival() || player.isAdventure();
+    }
+
+    /**
+     * 对附近的同类执行操作，用于群体反应。
+     * <p>
+     * Runs an action for other mobs of a kind nearby, for reactions of a group.
+     */
+    protected <T extends BaseEntity> void forEachNearby(Class<T> type, double range, Consumer<T> action) {
+        for (Entity entity : this.level.getNearbyEntities(this.boundingBox.grow(range, range, range), this, false)) {
+            if (type.isInstance(entity) && entity.isAlive()) {
+                action.accept(type.cast(entity));
+            }
+        }
     }
 
     @Override
@@ -504,9 +670,9 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
 
         this.blocksAround = null;
 
-        double movX = dx * moveMultiplier;
+        double movX = dx;
         double movY = dy;
-        double movZ = dz * moveMultiplier;
+        double movZ = dz;
 
         List<AxisAlignedBB> list = CollisionHelper.getCollisionCubes(this.level, this, this.boundingBox.addCoord(dx, dy, dz), false);
 
@@ -525,6 +691,16 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         }
         this.boundingBox.offset(0, dy, 0);
 
+        if (this.onGround && movY < 0 && (movX != dx || movZ != dz) && this.getStepHeight() > 0) {
+            AxisAlignedBB raised = this.stepUp(movX, movZ, dx, dy, dz);
+            if (raised != null) {
+                dx += raised.getMinX() - this.boundingBox.getMinX();
+                dy += raised.getMinY() - this.boundingBox.getMinY();
+                dz += raised.getMinZ() - this.boundingBox.getMinZ();
+                this.boundingBox.setBB(raised);
+            }
+        }
+
         this.setComponents(this.x + dx, this.y + dy, this.z + dz);
         this.checkChunks();
 
@@ -532,6 +708,42 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         this.updateFallState(this.onGround);
 
         return true;
+    }
+
+    /**
+     * 抬脚走上不高于步高的方块，例如台阶、楼梯和地毯。
+     * <p>
+     * Walks onto blocks up to the step height, such as slabs, stairs and carpets.
+     *
+     * @param movX 原本要走的距离 wanted distance
+     * @param dx   被挡住时走了的距离 distance covered when blocked
+     * @return 走上去之后的碰撞箱，走不上去时为 null the box after the step, or null when it does not help
+     */
+    private AxisAlignedBB stepUp(double movX, double movZ, double dx, double dy, double dz) {
+        AxisAlignedBB box = this.boundingBox.getOffsetBoundingBox(-dx, -dy, -dz);
+        double up = this.getStepHeight(), x = movX, z = movZ;
+        List<AxisAlignedBB> cubes = CollisionHelper.getCollisionCubes(this.level, this, box.addCoord(movX, up, movZ), false);
+        for (AxisAlignedBB cube : cubes) {
+            up = cube.calculateYOffset(box, up);
+        }
+        box.offset(0, up, 0);
+        for (AxisAlignedBB cube : cubes) {
+            x = cube.calculateXOffset(box, x);
+        }
+        box.offset(x, 0, 0);
+        for (AxisAlignedBB cube : cubes) {
+            z = cube.calculateZOffset(box, z);
+        }
+        box.offset(0, 0, z);
+        if (x * x + z * z <= dx * dx + dz * dz + 1.0E-7) {
+            return null;
+        }
+        double down = -up;
+        for (AxisAlignedBB cube : cubes) {
+            down = cube.calculateYOffset(box, down);
+        }
+        box.offset(0, down, 0);
+        return box;
     }
 
     @Override
@@ -837,8 +1049,91 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         projectile.setMotion(new Vector3(x, y, z));
     }
 
+    /**
+     * 从眼前朝目标的身体发射，并抬高弹道以抵消重力。
+     * <p>
+     * Creates a projectile in front of the eyes that heads for the body of the target, raised to make up for gravity.
+     *
+     * @param speed  初速度 initial speed in blocks per tick
+     * @param spread 每个方向的偏差，相对于速度 deviation per axis relative to the speed
+     * @return 尚未生成的弹射物；眼前有方块时为 null the projectile before it is spawned, null if a block is in the way
+     */
+    protected EntityProjectile aimProjectile(String type, Entity target, double speed, double spread) {
+        double startY = this.y + this.getHeadHeight() - 0.1;
+        double dx = target.x - this.x, dz = target.z - this.z;
+        double dy = target.y + target.getHeight() * 0.5 - startY;
+        double distance = Math.max(0.001, Math.sqrt(dx * dx + dz * dz));
+        double ahead = Math.min(0.5, distance / 2);
+        Location start = new Location(this.x + dx / distance * ahead, startY, this.z + dz / distance * ahead,
+                FastMath.toDegrees(-FastMath.atan2(dx, dz)), -FastMath.toDegrees(FastMath.atan2(dy, distance)), this.level);
+        if (!this.level.getBlock(start, false).canPassThrough()
+                || !(Entity.createEntity(type, start, this) instanceof EntityProjectile projectile)) {
+            return null;
+        }
+        double ticks = Math.sqrt(distance * distance + dy * dy) / speed;
+        dy += ((Entity) projectile).getGravity() * ticks * ticks / 2;
+        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        projectile.setMotion(new Vector3(
+                (dx / length + random.nextGaussian() * spread) * speed,
+                (dy / length + random.nextGaussian() * spread) * speed,
+                (dz / length + random.nextGaussian() * spread) * speed));
+        return projectile;
+    }
+
+    /** 难度越高射得越准，与原版一致。 Shots get more precise with the difficulty, as in vanilla. */
+    protected double shootingSpread() {
+        return 0.0075 * (14 - 4 * this.server.getDifficulty());
+    }
+
+    /**
+     * 触发射击与发射事件，未被取消时生成弹射物。
+     * <p>
+     * Calls the events of a shot and spawns the projectile unless one of them is cancelled.
+     */
+    protected boolean shoot(EntityProjectile projectile, Item ammunition, double force) {
+        EntityShootBowEvent shot = new EntityShootBowEvent(this, ammunition, projectile, force);
+        this.server.getPluginManager().callEvent(shot);
+        if (shot.isCancelled()) {
+            shot.getProjectile().close();
+            return false;
+        }
+        return this.launch(shot.getProjectile());
+    }
+
+    /**
+     * 朝目标射一支箭。
+     * <p>
+     * Shoots an arrow at the target.
+     *
+     * @param prepare 射出前修改箭 changes the arrow before it is shot
+     */
+    protected void shootArrow(Entity target, double speed, int sound, Consumer<EntityArrow> prepare) {
+        if (this.aimProjectile("Arrow", target, speed, this.shootingSpread()) instanceof EntityArrow arrow) {
+            prepare.accept(arrow);
+            if (this.shoot(arrow, Item.get(Item.ARROW, 0, 1), speed)) {
+                this.level.addLevelSoundEvent(this, sound);
+            }
+        }
+    }
+
+    /** 触发发射事件，未被取消时生成弹射物。 Calls the launch event and spawns the projectile unless it is cancelled. */
+    protected boolean launch(EntityProjectile projectile) {
+        ProjectileLaunchEvent launch = new ProjectileLaunchEvent(projectile);
+        this.server.getPluginManager().callEvent(launch);
+        if (launch.isCancelled()) {
+            projectile.close();
+            return false;
+        }
+        if (projectile instanceof EntityArrow arrow) {
+            arrow.setPickupMode(EntityArrow.PICKUP_NONE);
+        }
+        projectile.spawnToAll();
+        return true;
+    }
+
     public boolean canTarget(Entity entity) {
-        return entity instanceof Player && entity.canBeFollowed();
+        return (entity instanceof Player || MobTraits.of(this).hunts(entity)) && entity.canBeFollowed();
     }
 
     @Override
@@ -899,6 +1194,40 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
         return null;
     }
 
+    /** 近战时碰撞箱向四周伸出的距离。 How far a melee attack reaches beyond the own box. */
+    protected double getMeleeReach() {
+        return 0.8;
+    }
+
+    /** 近战能否够到目标。 Whether a melee attack reaches the target. */
+    protected boolean canReach(Entity target) {
+        double reach = (this.getWidth() + target.getWidth()) / 2 + this.getMeleeReach();
+        return Math.abs(target.x - this.x) <= reach && Math.abs(target.z - this.z) <= reach
+                && target.y <= this.y + this.getHeight() && target.y + target.getHeight() >= this.y;
+    }
+
+    /**
+     * 近战命中目标并重置冷却。
+     * <p>
+     * Hits the target in melee and starts the cooldown.
+     *
+     * @return 目标是否受到伤害 whether the target took damage
+     */
+    protected boolean hit(Entity target) {
+        this.attackDelay = 0;
+        Map<EntityDamageEvent.DamageModifier, Float> damage = new EnumMap<>(EntityDamageEvent.DamageModifier.class);
+        float base = ((EntityMob) this).getDamage();
+        damage.put(EntityDamageEvent.DamageModifier.BASE, base);
+        if (target instanceof Player player) {
+            float points = 0;
+            for (Item item : player.getInventory().getArmorContents()) {
+                points += this.getArmorPoints(item.getId());
+            }
+            damage.put(EntityDamageEvent.DamageModifier.ARMOR, (float) (0 - Math.floor(base * points * 0.04)));
+        }
+        return target.attack(new EntityDamageByEntityEvent(this, target, EntityDamageEvent.DamageCause.ENTITY_ATTACK, damage));
+    }
+
     /**
      * Max body yaw change per tick. Clients render yaw exactly as sent, so instant snaps
      * to a new wander point or path node read as jitter.
@@ -922,6 +1251,125 @@ public abstract class BaseEntity extends EntityCreature implements EntityAgeable
             delta = -MAX_BODY_TURN_PER_TICK;
         }
         this.setBothYaw(this.yaw + delta);
+    }
+
+    /**
+     * 在水中或空中平滑地朝一点移动，并转向前进方向。
+     * <p>
+     * Glides towards a point in water or air and turns to where it is going.
+     *
+     * @param agility 每刻改变多少速度 share of the velocity that changes per tick
+     */
+    protected void glideTo(Vector3 point, double speed, double agility) {
+        double dx = point.x - this.x, dy = point.y - this.y, dz = point.z - this.z;
+        double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double factor = distance < 0.001 ? 0 : Math.min(speed, distance) / distance;
+        this.motionX += (dx * factor - this.motionX) * agility;
+        this.motionY += (dy * factor - this.motionY) * agility;
+        this.motionZ += (dz * factor - this.motionZ) * agility;
+        if (this.motionX * this.motionX + this.motionZ * this.motionZ > 1.0E-4) {
+            this.turnTowards(FastMath.toDegrees(-FastMath.atan2(this.motionX, this.motionZ)));
+        }
+    }
+
+    /** 只转身体，头由 {@link #updateGaze} 控制。 Turns only the body, {@link #updateGaze} controls the head. */
+    protected void turnTowards(double yaw) {
+        this.yaw = approach(this.yaw, yaw, MAX_BODY_TURN_PER_TICK);
+    }
+
+    /** 从 current 转向 wanted，最多 step 度。 Turns from current towards wanted by at most step degrees. */
+    private static double approach(double current, double wanted, double step) {
+        double delta = Math.IEEEremainder(wanted - current, 360);
+        return Math.IEEEremainder(current + Math.max(-step, Math.min(step, delta)), 360);
+    }
+
+    /**
+     * 转动头部：看着跟随的目标，闲着时看看附近的玩家或四周。
+     * <p>
+     * Moves the head: looks at the followed target, or now and then at a nearby player or around while idle.
+     */
+    protected void updateGaze(boolean moving) {
+        Entity focus = this.followTarget != null && !this.followTarget.closed ? this.followTarget
+                : this.target instanceof Entity entity && !entity.closed ? entity : null;
+        // 站着不动时每 3 刻更新一次，减少数据包。 Every third tick while standing still, to send fewer packets.
+        int step = moving ? 1 : 3;
+        if (!moving && Math.floorMod(this.age + (int) this.id, step) != 0) {
+            return;
+        }
+        double wantedYaw = this.yaw, wantedPitch = 0;
+        if (focus == null && !moving) {
+            focus = this.chooseGaze(step);
+            if (focus == null && this.lookTicks > 0) {
+                wantedYaw = this.lookYaw;
+            }
+        } else {
+            this.lookTicks = 0;
+            this.lookPlayer = null;
+        }
+        if (focus != null) {
+            double dx = focus.x - this.x, dz = focus.z - this.z;
+            double dy = headOf(focus).y - this.y - this.getHeadHeight();
+            double distance = Math.sqrt(dx * dx + dz * dz);
+            if (distance > 0.1) {
+                wantedYaw = FastMath.toDegrees(-FastMath.atan2(dx, dz));
+                wantedPitch = -FastMath.toDegrees(FastMath.atan2(dy, distance));
+            }
+        }
+        double turn = (focus == this.followTarget && focus != null ? 30 : 10) * step;
+        this.headYaw = approach(this.headYaw, wantedYaw, turn);
+        this.pitch = approach(this.pitch, Math.max(-60, Math.min(60, wantedPitch)), turn);
+        double twist = Math.IEEEremainder(this.headYaw - this.yaw, 360);
+        double limit = moving ? 75 : 45;
+        if (Math.abs(twist) > limit) {
+            if (moving) {
+                this.headYaw = this.yaw + Math.copySign(limit, twist);
+            } else {
+                // 头转得太远时身体跟着转。 The body follows a head that turned too far.
+                this.yaw = this.headYaw - Math.copySign(limit, twist);
+            }
+        }
+    }
+
+    private Player chooseGaze(int step) {
+        if (this.lookTicks > 0) {
+            this.lookTicks -= step;
+            if (this.lookPlayer != null && (this.lookPlayer.closed || this.lookPlayer.level != this.level
+                    || this.distanceSquared(this.lookPlayer) > 256)) {
+                this.lookPlayer = null;
+                this.lookTicks = 0;
+            }
+            return this.lookPlayer;
+        }
+        this.lookPlayer = null;
+        int choice = Utils.rand(0, 999);
+        if (choice < 20 * step) {
+            double range = MobTraits.of(this).lookDistance();
+            this.lookPlayer = this.nearestPlayer(range);
+            this.lookTicks = this.lookPlayer == null ? 0 : Utils.rand(40, 80);
+        } else if (choice < 40 * step) {
+            this.lookYaw = this.yaw + Utils.rand(-60.0, 60.0);
+            this.lookTicks = Utils.rand(20, 40);
+        }
+        return this.lookPlayer;
+    }
+
+    private Player nearestPlayer(double range) {
+        Player nearest = null;
+        double best = range * range;
+        for (Player player : playersOf(this.level)) {
+            double distance = this.distanceSquared(player);
+            if (distance <= best && player.spawned && !player.isSpectator()) {
+                nearest = player;
+                best = distance;
+            }
+        }
+        return nearest;
+    }
+
+    /** 某个世界的玩家。 Players of a level. */
+    protected static Iterable<Player> playersOf(Level level) {
+        Player[] snapshot = level.getPlayers() instanceof PlayerRangeMap map ? map.tickSnapshot() : null;
+        return snapshot != null ? Arrays.asList(snapshot) : level.getPlayers().values();
     }
 
     /**

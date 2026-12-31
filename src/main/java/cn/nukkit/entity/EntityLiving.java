@@ -19,6 +19,7 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.GameRule;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.LineOfSight;
 import cn.nukkit.level.Sound;
 import cn.nukkit.level.format.FullChunk;
 import cn.nukkit.level.format.anvil.Chunk;
@@ -135,8 +136,11 @@ public abstract class EntityLiving extends Entity implements EntityDamageable {
         this.namedTag.putFloat("Health", this.getHealth());
     }
 
+    /** 双方的眼睛之间没有方块遮挡。 Whether no block is in the way between the eyes of both entities. */
     public boolean hasLineOfSight(Entity entity) {
-        return true;
+        return entity.getLevel() == this.level && LineOfSight.isClear(this.level,
+                new Vector3(this.x, this.y + this.getEyeHeight(), this.z),
+                new Vector3(entity.x, entity.y + entity.getEyeHeight(), entity.z));
     }
 
     public void collidingWith(Entity ent) {

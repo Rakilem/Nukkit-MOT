@@ -28,26 +28,27 @@ public class EntityRanges {
         }
     };
 
-    // Upper bounds of known pure/bounded MOT predicates. Skeleton, Stray,
-    // Piglin and Pillager mutate state even on rejection: keep their old cuboid.
-    // ClassValue resolves the declaring
-    // method once: a custom override must keep its existing search cuboid.
+    /** 扫描玩家以外目标的最大范围。 Widest scan for targets other than players. */
+    private static final int LOCAL_SEARCH_RANGE = 16;
+
+    // Upper bounds of known pure/bounded MOT predicates, further limited by MobTraits.targetRange().
+    // ClassValue resolves the declaring method once: a custom override must keep its existing search cuboid.
     private static final Map<Class<?>, Integer> LOCAL_TARGET_RANGES = Map.ofEntries(
-            Map.entry(BaseEntity.class, 10),
+            Map.entry(BaseEntity.class, LOCAL_SEARCH_RANGE),
             Map.entry(EntityWalkingAnimal.class, 10),
-            Map.entry(EntityEnderman.class, 32),
-            Map.entry(EntityWitch.class, 16),
-            Map.entry(EntityWolf.class, 16),
+            Map.entry(EntityEnderman.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntityWolf.class, LOCAL_SEARCH_RANGE),
             Map.entry(EntityHorse.class, 10),
             Map.entry(EntityDonkey.class, 10),
             Map.entry(EntityLlama.class, 10),
             Map.entry(EntityMule.class, 7),
             Map.entry(EntityRabbit.class, 10),
-            Map.entry(EntityIronGolem.class, 10),
-            Map.entry(EntitySnowGolem.class, 10),
-            Map.entry(EntityPolarBear.class, 10),
-            Map.entry(EntitySpider.class, 10),
-            Map.entry(EntityZombiePigman.class, 10),
+            Map.entry(EntityIronGolem.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntitySnowGolem.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntityPolarBear.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntitySpider.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntityZombiePigman.class, LOCAL_SEARCH_RANGE),
+            Map.entry(EntityPiglin.class, LOCAL_SEARCH_RANGE),
             Map.entry(EntitySkeletonHorse.class, 0),
             Map.entry(EntityZombieHorse.class, 0));
 
@@ -59,7 +60,7 @@ public class EntityRanges {
             }
             try {
                 Class<?> declaration = type.getMethod("targetOption", EntityCreature.class, double.class).getDeclaringClass();
-                return LOCAL_TARGET_RANGES.getOrDefault(declaration, -1);
+                return Math.min(LOCAL_TARGET_RANGES.getOrDefault(declaration, -1), MobTraits.of(type).targetRange());
             } catch (NoSuchMethodException impossible) {
                 throw new IllegalStateException("Walking entity lacks targetOption", impossible);
             }
@@ -84,6 +85,18 @@ public class EntityRanges {
         }
     };
 
+    /** 只攻击玩家的怪物；重写了 canTarget 的类可能还有其他目标。 Monsters that hunt only players. An override of canTarget may allow more. */
+    private static final ClassValue<Boolean> HUNTS_ONLY_PLAYERS = new ClassValue<>() {
+        @Override protected Boolean computeValue(Class<?> type) {
+            try {
+                return EntityMob.class.isAssignableFrom(type) && !MobTraits.of(type).hasPrey()
+                        && type.getMethod("canTarget", Entity.class).getDeclaringClass() == BaseEntity.class;
+            } catch (NoSuchMethodException impossible) {
+                throw new IllegalStateException("Mob lacks canTarget", impossible);
+            }
+        }
+    };
+
     private static final ClassValue<Boolean> NATIVE_NEARBY_QUERY = new ClassValue<>() {
         @Override protected Boolean computeValue(Class<?> type) {
             try {
@@ -97,8 +110,12 @@ public class EntityRanges {
         }
     };
 
-    static boolean targetsOnlyPlayersWhenNotInLove(EntityWalking entity) {
+    static boolean targetsOnlyPlayersWhenNotInLove(BaseEntity entity) {
         return PLAYER_ONLY_TARGETS.get(entity.getClass()) && !entity.isInLove();
+    }
+
+    static boolean huntsOnlyPlayers(BaseEntity entity) {
+        return HUNTS_ONLY_PLAYERS.get(entity.getClass());
     }
 
     static boolean hasNativeNearbyQuery(Level level) {
